@@ -288,8 +288,8 @@ function updateLooseParts(dt) {
       m.rotation.x += L.w.x * dt; m.rotation.y += L.w.y * dt; m.rotation.z += L.w.z * dt;
       if (m.position.y < 0.05) { m.position.y = 0.05; if (L.v.y > -1) { L.rest = true; m.rotation.set(0.2, m.rotation.y, Math.PI / 2); } else { L.v.multiplyScalar(0.3); L.v.y = Math.abs(L.v.y); } }
     }
-    m.position.x -= speed * dt;
-    if (m.position.x < -45) { scene.remove(m); m.geometry.dispose(); loose.splice(i, 1); }
+    m.position.x -= speed * hull.cy * dt; m.position.z += speed * hull.sy * dt;      // it lies on the ground, which goes by along the tank's heading
+    if (m.position.x * m.position.x + m.position.z * m.position.z > 45 * 45) { scene.remove(m); m.geometry.dispose(); loose.splice(i, 1); }
   }
 }
 const qYaw90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);

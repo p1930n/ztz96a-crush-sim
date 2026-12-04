@@ -36,8 +36,8 @@ function updateShards(dt) {
         else { sh.v.y *= -0.22; sh.v.x *= 0.4; sh.v.z *= 0.4; sh.w.multiplyScalar(0.4); }
       }
     }
-    sh.p.x -= speed * dt;                             // fragments are left behind on the ground
-    if (sh.p.x < -40) { sh.on = false; shardO.scale.set(0, 0, 0); }
+    sh.p.x -= speed * hull.cy * dt; sh.p.z += speed * hull.sy * dt;      // fragments are left behind on the ground
+    if (sh.p.x * sh.p.x + sh.p.z * sh.p.z > 40 * 40) { sh.on = false; shardO.scale.set(0, 0, 0); }
     else { shardO.position.copy(sh.p); shardO.quaternion.copy(sh.q); shardO.scale.copy(sh.s); }
     shardO.updateMatrix(); shardMesh.setMatrixAt(i, shardO.matrix);
   }
@@ -217,8 +217,8 @@ function updateBits(dt) {
         else if (b.v.y > -0.9) b.rest = true; else { b.v.y *= -0.18; b.v.x *= 0.35; b.v.z *= 0.35; b.w.multiplyScalar(0.3); }
       }
     }
-    b.p.x -= speed * dt;
-    if (b.p.x < -40) { b.on = false; shardO.scale.set(0, 0, 0); }
+    b.p.x -= speed * hull.cy * dt; b.p.z += speed * hull.sy * dt;
+    if (b.p.x * b.p.x + b.p.z * b.p.z > 40 * 40) { b.on = false; shardO.scale.set(0, 0, 0); }
     else { shardO.position.copy(b.p); shardO.quaternion.copy(b.q); shardO.scale.copy(b.s); }
     shardO.updateMatrix(); bitMesh.setMatrixAt(i, shardO.matrix);
   }
