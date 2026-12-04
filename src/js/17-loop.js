@@ -110,11 +110,11 @@ function tick() {
   pivot.quaternion.copy(qRock).multiply(qBob);
   pivot.position.y = 0.85 + k * (0.008 * Math.sin(time * 9.0) + 0.004 * Math.sin(time * 14.7));
 
-  // camera transitions; while the filmed shots run they hold the camera
+  // camera transitions; while the filmed shots run they hold the camera. A move between views runs in real time: paused or slowed, the viewer still moves
   if (shots) updateShots(dt);
   else if (camFixed()) updateCam(rdt && dt);
   else if (camAnim) {
-    camAnim.t = Math.min(1, camAnim.t + dt / 0.9);
+    camAnim.t = Math.min(1, camAnim.t + rdt / 0.9);
     const e = ease(camAnim.t), A = camAnim.a, Bs = camAnim.b;
     const s = new THREE.Spherical(A.radius + (Bs.radius - A.radius) * e, A.phi + (Bs.phi - A.phi) * e, A.theta + camAnim.dth * e);
     camera.position.copy(controls.target).add(tmpV.setFromSpherical(s));
