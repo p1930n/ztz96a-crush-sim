@@ -125,7 +125,22 @@ const mean = (a, i, j) => { let s = 0; for (let k = i; k < j; k++) s += a[k]; re
   sheet(0.05, 0, 0, A); sheet(0.4, 0.03, 0.02, B);
   for (let s = 0; s < 3000; s++) shellStep(S, H, T => { shellGround(T); if (s % 4 === 0) shellSelf(T); });
   let y = 0; for (const i of B) y += S.p[i * 3 + 1] / B.length;
-  check('sheets stack', finite(S) && y > 0.1, `upper sheet rests at ${(y * 100).toFixed(1)} cm, lower at 5 cm`);
+  let deep = 0; for (const i of B) for (const j of A) deep = Math.max(deep, 0.1 - Math.hypot(S.p[i * 3] - S.p[j * 3], S.p[i * 3 + 1] - S.p[j * 3 + 1], S.p[i * 3 + 2] - S.p[j * 3 + 2]));
+  check('sheets stack', finite(S) && y > 0.1 && deep < 0.02, `upper sheet rests at ${(y * 100).toFixed(1)} cm, lower at 5 cm, deepest overlap ${(deep * 100).toFixed(1)} cm of 10`);
+}
+// 7 every touching pair is pushed apart, whichever way it lies across the grid and whichever node was made first
+{
+  const S = shellNew(400, 10), P = []; let q = 13; const rnd = () => (q = (q * 16807) % 2147483647) / 2147483647;
+  for (let k = 0; k < 200; k++) {
+    const cx = rnd() * 10, cy = rnd() * 10, cz = rnd() * 10, u = rnd() * 2 - 1, t = rnd() * 6.283, s = Math.sqrt(1 - u * u), dx = s * Math.cos(t) * 0.03, dy = u * 0.03, dz = s * Math.sin(t) * 0.03;
+    const a = shellNode(S, cx - dx, cy - dy, cz - dz, 1, 0.04), b = shellNode(S, cx + dx, cy + dy, cz + dz, 1, 0.04);
+    S.p0[b * 3] += 1;                       // built apart: these are two sheets meeting, not neighbours on one
+    P.push([a, b]);
+  }
+  const dist = ([a, b]) => Math.hypot(S.p[a * 3] - S.p[b * 3], S.p[a * 3 + 1] - S.p[b * 3 + 1], S.p[a * 3 + 2] - S.p[b * 3 + 2]);
+  const d0 = P.map(dist); shellSelf(S);
+  const missed = P.filter((pr, k) => dist(pr) <= d0[k] + 1e-6).length;
+  check('self contact finds every pair', missed === 0, `${P.length - missed} of ${P.length} overlapping pairs pushed apart`);
 }
 // cost of a car-sized structure
 {

@@ -132,18 +132,28 @@ function shellGround(S) {
   }
 }
 const SELF_NB = new Int8Array([0, 0, 0, 1, 0, 0, -1, 1, 0, 0, 1, 0, 1, 1, 0, -1, -1, 1, 0, -1, 1, 1, -1, 1, -1, 0, 1, 0, 0, 1, 1, 0, 1, -1, 1, 1, 0, 1, 1, 1, 1, 1]);
-// nodes as spheres: folded sheet stacks up instead of passing through itself. A coarse pass, run every few steps
+// nodes as spheres: folded sheet stacks up instead of passing through itself. A coarse pass, run every few steps.
+// Every node is in the grid before any is looked at, and each looks in its own cell and the 13 cells of one half of the
+// ring round it: so each pair is met exactly once, by the node whose half holds the other.
 function shellSelf(S) {
   const { p, r, w, grp, n } = S, cell = 0.13, inv = 1 / cell, B = 4093;
-  const head = S.hash || (S.hash = new Int32Array(B)), next = S.hnext || (S.hnext = new Int32Array(S.maxN));
+  const head = S.hash || (S.hash = new Int32Array(B)), next = S.hnext || (S.hnext = new Int32Array(S.maxN)), cc = S.hcell || (S.hcell = new Int32Array(S.maxN * 3));
   head.fill(-1);
+  for (let i = n - 1, a = i * 3; i >= 0; i--, a -= 3) {      // last to first, so each list runs in rising order
+    const cx = cc[a] = Math.floor(p[a] * inv), cy = cc[a + 1] = Math.floor(p[a + 1] * inv), cz = cc[a + 2] = Math.floor(p[a + 2] * inv);
+    let h = ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) % B; if (h < 0) h += B;
+    next[i] = head[h]; head[h] = i;
+  }
   for (let i = 0, a = 0; i < n; i++, a += 3) {
-    const cx = Math.floor(p[a] * inv), cy = Math.floor(p[a + 1] * inv), cz = Math.floor(p[a + 2] * inv);
+    const cx = cc[a], cy = cc[a + 1], cz = cc[a + 2];
     for (let q = 0; q < 14; q++) {
-      const ox = SELF_NB[q * 3], oy = SELF_NB[q * 3 + 1], oz = SELF_NB[q * 3 + 2];
-      let h = (((cx + ox) * 73856093) ^ ((cy + oy) * 19349663) ^ ((cz + oz) * 83492791)) % B; if (h < 0) h += B;
+      const tx = cx + SELF_NB[q * 3], ty = cy + SELF_NB[q * 3 + 1], tz = cz + SELF_NB[q * 3 + 2];
+      let h = ((tx * 73856093) ^ (ty * 19349663) ^ (tz * 83492791)) % B; if (h < 0) h += B;
       for (let j = head[h]; j >= 0; j = next[j]) {
-        const b = j * 3, dx = p[a] - p[b], dy = p[a + 1] - p[b + 1], dz = p[a + 2] - p[b + 2], R = r[i] + r[j], d2 = dx * dx + dy * dy + dz * dz;
+        if (q === 0 && j <= i) continue;                          // in its own cell a pair is met from its lower node only
+        const b = j * 3;
+        if (cc[b] !== tx || cc[b + 1] !== ty || cc[b + 2] !== tz) continue;   // another cell sharing the bucket
+        const dx = p[a] - p[b], dy = p[a + 1] - p[b + 1], dz = p[a + 2] - p[b + 2], R = r[i] + r[j], d2 = dx * dx + dy * dy + dz * dz;
         if (d2 >= R * R || d2 < 1e-10) continue;
         if (grp[i] && grp[i] === grp[j]) continue;
         const e0 = S.p0[a] - S.p0[b], e1 = S.p0[a + 1] - S.p0[b + 1], e2 = S.p0[a + 2] - S.p0[b + 2];
@@ -154,7 +164,5 @@ function shellSelf(S) {
         p[b] -= w[j] * s * dx; p[b + 1] -= w[j] * s * dy; p[b + 2] -= w[j] * s * dz;
       }
     }
-    let h0 = ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) % B; if (h0 < 0) h0 += B;
-    next[i] = head[h0]; head[h0] = i;
   }
 }
