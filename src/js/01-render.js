@@ -358,7 +358,7 @@ function loadReal() {
     const w = img.image.width, h = img.image.height, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
     const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(img.image, 0, 0);
     const px = cx.getImageData(0, 0, w, h).data, data = new Uint16Array(w * h * 4), toH = THREE.DataUtils.toHalfFloat, half = THREE.DataUtils.fromHalfFloat, dec = new Float32Array(256);
-    for (let i = 0; i < 256; i++) dec[i] = toH(Math.pow(2, i / 255 * 17) - 1);
+    for (let i = 0; i < 256; i++) dec[i] = toH(Math.min(65504, Math.pow(2, i / 255 * 17) - 1));     // the top of the range is past what a half float holds
     for (let i = 0; i < px.length; i += 4) { data[i] = dec[px[i]]; data[i + 1] = dec[px[i + 1]]; data[i + 2] = dec[px[i + 2]]; data[i + 3] = toH(1); }
     const t = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.HalfFloatType);
     t.flipY = true; t.minFilter = t.magFilter = THREE.LinearFilter; t.wrapS = THREE.RepeatWrapping; t.needsUpdate = true; img.dispose();

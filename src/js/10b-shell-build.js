@@ -51,7 +51,7 @@ const SHELL_STEEL = {
   sill: [90000, 45000], sillBend: [12000, 12000], rail: [50000, 22000], railBend: [4000, 4000], cross: [45000, 22000],
   beltRail: [60000, 32000], ring: [80000, 40000], pillar: [60000, 34000], pillarBend: [14000, 14000], roofRail: [50000, 28000], roofRailBend: [8000, 8000], belt: [30000, 16000],
 };
-// the frame members that get a second sweep each step, and how heavy a pillar hoop's nodes are: see FMVSS 216a in tests
+// the frame members that get SHELL_SWEEPS more sweeps each step (see shellStep), and how heavy a pillar hoop's nodes are
 const SHELL_FRAME = new Set([SHELL_STEEL.sill, SHELL_STEEL.rail, SHELL_STEEL.cross, SHELL_STEEL.beltRail, SHELL_STEEL.ring, SHELL_STEEL.pillar, SHELL_STEEL.pillarBend, SHELL_STEEL.roofRail, SHELL_STEEL.roofRailBend, SHELL_STEEL.belt, SHELL_STEEL.sillBend]), PILLAR_KG = 5;
 const E_M = 8e7, E_BEND = 4e6;
 // side force at which a box section's plastic hinge yields, N: with hinges about 0.3 m apart a pillar's 12 kN is about 1.8 kN m
