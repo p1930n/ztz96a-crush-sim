@@ -9,5 +9,6 @@ if errorlevel 1 (
 netsh advfirewall firewall delete rule name="ZTZ96A LAN 8080" >nul 2>&1
 netsh advfirewall firewall add rule name="ZTZ96A LAN 8080" dir=in action=allow protocol=TCP localport=8080 remoteip=localsubnet profile=any
 echo.
-echo On the tablet, open: http://192.168.5.20:8080/
+echo On the other device, open this PC at one of its addresses:
+powershell -NoProfile -Command "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127|169\.254)\.' } | ForEach-Object { '  http://' + $_.IPAddress + ':8080/' }"
 pause
