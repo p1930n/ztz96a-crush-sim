@@ -25,11 +25,13 @@ function spawn(o) {
   p.s.visible = true; p.s.scale.setScalar(o.s0); p.s.material.opacity = 0;
 }
 function updateParticles(dt) {
+  const ax = -speed * hull.cy, az = speed * hull.sy;      // the air stands still over the ground, and the ground goes by under the tank
   for (const p of pool) {
     if (!p.alive) continue;
     p.age += dt; const t = p.age / p.life;
     if (t >= 1) { p.alive = false; p.s.visible = false; continue; }
-    p.vel.multiplyScalar(Math.max(0, 1 - p.drag * dt)); p.vel.y += p.rise * dt;
+    const k = Math.max(0, 1 - p.drag * dt);
+    p.vel.x = ax + (p.vel.x - ax) * k; p.vel.y *= k; p.vel.z = az + (p.vel.z - az) * k; p.vel.y += p.rise * dt;
     p.s.position.addScaledVector(p.vel, dt);
     p.s.scale.setScalar(p.s0 + (p.s1 - p.s0) * (1 - Math.pow(1 - t, 2.2)));
     p.s.material.opacity = p.op * Math.min(1, t * 12) * Math.pow(1 - t, 1.6);
