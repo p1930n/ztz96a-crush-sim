@@ -509,7 +509,8 @@ window.addEventListener('resize', () => {
 function render(dt: number) {
   fx.update(dt, renderer.domElement.height);
   if (inYard()) {
-    if (cars[0]) night!.mirror(renderer, cars[0]);
+    if (!ready) return; // 院子还没搭好，幕布盖着
+    night!.mirror(renderer, cars[0]);
     return void renderer.render(night!.yard.scene, camera);
   }
   stage.follow(anchor.x * 0.4 + tankPos.x * 0.6, anchor.z);
@@ -560,7 +561,11 @@ function visit(v: Venue) {
   if (v === state.venue) return;
   state.venue = v;
   document.querySelectorAll<HTMLButtonElement>('[data-venue]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.venue === v)));
-  history.replaceState(null, '', v === 'yard' ? '#night' : location.pathname);
+  try {
+    history.replaceState(null, '', v === 'yard' ? '#night' : location.pathname);
+  } catch {
+    // 嵌在别的页面里时可能不让改网址，不影响使用
+  }
   $('card').hidden = true;
   playing = false;
   clearTimeout(idleTimer);
