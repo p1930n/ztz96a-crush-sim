@@ -18,6 +18,11 @@ const MAX_PUSH = 0.05;
 /** 节点离开接触面的最大速度 (m/s)：钢板撞钢板几乎没有回弹。 */
 const REBOUND = 1.2;
 const H = SUBSTEP;
+/** 履带与地面的摩擦：先像刷毛一样弹性变形，变形到这么多（米）才打滑，所以坦克能真的停住。 */
+const STICK = 0.01;
+const STICK_DAMP = 0.03;
+/** 调速器的积分增益 (N/m)：蠕行爬车时推力要能慢慢补上去 */
+const GOVERNOR_I = 1.6e6;
 
 export interface DriveInput {
   /** -1..1，乘以 speedLimit 得到目标速度 */
@@ -26,6 +31,8 @@ export interface DriveInput {
   steer: number;
   brake: boolean;
   speedLimit: number;
+  /** 直接指定左右履带的线速度 (m/s)，给了就不看 throttle 和 steer */
+  belts?: [number, number];
 }
 
 interface Poly {
@@ -77,6 +84,9 @@ export class Tank {
   belt = [0, 0];
   travel = [0, 0];
   driveForce = [0, 0];
+  private governor = [0, 0];
+  /** 每个负重轮下履带接地段的切向变形（世界坐标 x、z） */
+  private stick = new Float64Array(4 * NW);
 
   private sprung = T.mass - 2 * NW * T.wheelMass;
   private kS: number;
@@ -260,15 +270,30 @@ export class Tank {
         const cy = 0;
         const vx = this.vx + this.wy * rz - this.wz * (cy - this.y);
         const vz = this.vz + this.wx * (cy - this.y) - this.wy * rx;
-        const sl = vx * fX + vz * fZ - this.belt[side];
-        const st = vx * rX + vz * rZ;
-        const m = Math.hypot(sl, st);
-        const mu = (T.muGround * N) / Math.max(m, 0.22);
-        const Fl = -mu * sl,
-          Ft = -mu * st;
+        const sx = vx - this.belt[side] * fX,
+          sz = vz - this.belt[side] * fZ;
+        let bx = this.stick[2 * k] + sx * H,
+          bz = this.stick[2 * k + 1] + sz * H;
+        const stretch = Math.hypot(bx, bz) / STICK;
+        if (stretch > 1) {
+          bx /= stretch;
+          bz /= stretch;
+        }
+        this.stick[2 * k] = bx;
+        this.stick[2 * k + 1] = bz;
+        let ux = bx + STICK_DAMP * sx,
+          uz = bz + STICK_DAMP * sz;
+        const over = Math.hypot(ux, uz) / STICK;
+        if (over > 1) {
+          ux /= over;
+          uz /= over;
+        }
+        const mu = (T.muGround * N) / STICK;
+        const Fl = -mu * (ux * fX + uz * fZ),
+          Ft = -mu * (ux * rX + uz * rZ);
         this.addForce(Fl * fX + Ft * rX, 0, Fl * fZ + Ft * rZ, px, cy, pz);
         drag[side] += Fl;
-      }
+      } else this.stick[2 * k] = this.stick[2 * k + 1] = 0;
       this.load[k] += (N - this.load[k]) * 0.05;
       this.wv[k] += (fw / T.wheelMass) * H;
     }
@@ -291,11 +316,16 @@ export class Tank {
       const u = this.belt[s];
       const dir = s ? -1 : 1;
       let target = input.throttle * input.speedLimit + dir * input.steer * Math.max(T.pivotSpeed, 0.42 * Math.abs(input.throttle) * input.speedLimit);
+      if (input.belts) target = input.belts[s];
       if (input.brake) target = 0;
       const pow = (T.enginePower * T.driveEfficiency) / 2 / Math.max(0.3, Math.abs(u));
       const accel = (target - u) * u >= 0 && target !== 0;
       const max = accel ? Math.min(T.maxTrackForce, pow) : T.brakeForce;
-      const F = Math.max(-max, Math.min(max, (target - u) * 5e5));
+      const want = (target - u) * 5e5 + this.governor[s];
+      const F = Math.max(-max, Math.min(max, want));
+      // 推力到顶时不再累积，免得一松劲就往前窜
+      if (F === want) this.governor[s] += (target - u) * GOVERNOR_I * H;
+      else this.governor[s] *= 0.995;
       this.driveForce[s] = F;
       this.belt[s] = u + ((F - drag[s]) / T.trackInertia) * H;
       this.travel[s] += this.belt[s] * H;
