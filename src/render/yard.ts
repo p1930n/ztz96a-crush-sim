@@ -39,6 +39,8 @@ export class Yard {
   readonly blinker = new THREE.PointLight(0xff8a1e, 0, 9, 1.6);
   /** 车内顶灯：警报一响就亮，跟着电压暗下去 */
   readonly dome = new THREE.PointLight(0xffdcae, 0, 4, 1);
+  /** 火星照亮的那一小片 */
+  readonly spark = new THREE.PointLight(0xffa04a, 0, 5, 1.4);
   private lamp: THREE.SpotLight;
   private bulb: THREE.MeshStandardMaterial;
   private back: THREE.SpotLight;
@@ -128,7 +130,7 @@ void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h +
       scene.add(l, l.target);
     }
     this.led.scale.setScalar(0.05);
-    scene.add(this.blinker, this.dome, this.led);
+    scene.add(this.blinker, this.dome, this.led, this.spark);
 
     this.addGround();
     this.addWalls(dark);

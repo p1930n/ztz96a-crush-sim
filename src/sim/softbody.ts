@@ -122,6 +122,8 @@ export class SoftBody {
   readonly rest: Float64Array;
   readonly damage: Float32Array;
   readonly dirt: Float32Array;
+  /** 已经和车断开、很轻的碎片：不让旁边的重零件把它顶飞 */
+  readonly loose: Uint8Array;
 
   readonly eA: Int32Array;
   readonly eB: Int32Array;
@@ -175,6 +177,7 @@ export class SoftBody {
     this.w = this.m.map((m) => (m > 0 ? 1 / m : 0));
     this.damage = new Float32Array(n);
     this.dirt = new Float32Array(n);
+    this.loose = new Uint8Array(n);
 
     const ne = b.edge.length / 2;
     this.eA = new Int32Array(ne);
@@ -593,7 +596,7 @@ export class SoftBody {
 
   /** 由位移反推速度，返回最大速度的平方，用来判断能否休眠。 */
   finish(r: Range, h: number): number {
-    const { p, q, v, w } = this;
+    const { p, q, v, w, loose } = this;
     const inv = 1 / h;
     let max = 0;
     for (let i = r.n0; i < r.n1; i++) {
@@ -604,8 +607,9 @@ export class SoftBody {
         vz = (p[k + 2] - q[k + 2]) * inv;
       const s2 = vx * vx + vy * vy + vz * vz;
       if (s2 > max) max = s2;
-      if (s2 > 400) {
-        const c = 20 / Math.sqrt(s2);
+      const top = loose[i] ? 4 : 20;
+      if (s2 > top * top) {
+        const c = top / Math.sqrt(s2);
         vx *= c;
         vy *= c;
         vz *= c;
@@ -647,6 +651,8 @@ export class SoftBody {
       if (axis === null) for (let k = 1; k < idx.length; k++) join(idx[0], idx[k]);
     }
     const mass = new Map<number, number>();
+    for (let i = r.n0; i < r.n1; i++) mass.set(find(i), (mass.get(find(i)) ?? 0) + m[i]);
+    for (let i = r.n0; i < r.n1; i++) this.loose[i] = mass.get(find(i))! < 0.3 ? 1 : 0;
     for (let c = r.c0; c < r.c1; c++) {
       const { idx, axis, on } = this.clusters[c];
       if (axis === null) continue;

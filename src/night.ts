@@ -22,12 +22,17 @@ const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const wrap = (a: number) => a - Math.round(a / (2 * Math.PI)) * 2 * Math.PI;
 
+/** 机位跟着剧情走；只有倒车多切一次 */
+type Shot = Beat | 'peel';
 /** 车外的机位，都在车自己的高度上：[起点, 终点, 看哪儿, 推多少秒] */
-const SHOTS: Partial<Record<Beat, [THREE.Vector3, THREE.Vector3, THREE.Vector3, number]>> = {
+const SHOTS: Partial<Record<Shot, [THREE.Vector3, THREE.Vector3, THREE.Vector3, number]>> = {
+  claw: [V(-3.6, 0.5, 2.6), V(-3.2, 0.5, 2.3), V(-1.9, 0.75, 0.2), 9],
   cave: [V(-2.3, 0.72, 3.0), V(-1.9, 0.68, 2.7), V(-0.1, 0.8, 0.1), 14],
   grind: [V(-2.3, 0.72, 3.0), V(-1.7, 0.62, 2.5), V(-0.1, 0.8, 0.1), 14],
   through: [V(9.0, 0.8, 2.5), V(8.3, 0.7, 2.3), V(2.4, 1.15, -0.7), 9],
-  return: [V(-1.4, 0.5, 3.5), V(-2.6, 0.5, 3.2), V(0.2, 0.75, 0), 8],
+  return: [V(-1.4, 0.5, 3.5), V(-2.1, 0.5, 3.3), V(0.2, 0.75, 0), 6],
+  // 车头退过去以后，站在倒掉的墙那头往前看：履带正对着镜头把铁皮往上卷
+  peel: [V(3.7, 1.0, 0.75), V(3.1, 0.92, 0.45), V(-1.5, 0.75, -0.55), 8],
   after: [V(-3.3, 0.5, 2.3), V(-2.7, 0.42, 1.9), V(0.1, 0.55, 0.1), 7],
   again: [V(1.0, 0.62, 2.95), V(0.8, 0.58, 2.75), V(-3.6, 1.0, -0.3), 9],
   stay: [V(2.5, 0.42, 3.95), V(2.0, 0.38, 3.7), V(0.3, 0.55, 0.9), 6],
@@ -49,7 +54,7 @@ export class Night {
   /** 车厢已经塌了，镜头到了车外 */
   private out = false;
   private cut = 0;
-  private shot: Beat = 'far';
+  private shot: Shot = 'far';
   private shotAt = 0;
   private clock = 0;
   private open = 0;
@@ -61,6 +66,8 @@ export class Night {
   private look = { yaw: 0, pitch: 0, held: false, idle: 9 };
   private aim: THREE.Vector3 | null = null;
   private touched = false;
+  /** 挡泥板被齿咬住时履带走到了哪儿 */
+  private caught: number | null = null;
   private belts: [number, number] = [0, 0];
   private recoil = 0;
   private pinned = false;
@@ -96,6 +103,8 @@ export class Night {
     this.look = { yaw: 0, pitch: 0, held: false, idle: 9 };
     tank.turretYaw = 0;
     tank.gunPitch = 0.12;
+    tank.tearFlap(0, 0);
+    this.caught = null;
     tank.group.add(this.yard.rig);
     fx.light.uAmb.value = 0.035;
   }
@@ -124,6 +133,10 @@ export class Night {
   /** 每收到一帧仿真结果调用一次 */
   apply(f: Frame, a: Float32Array, tank: TankView, fx: Effects) {
     this.belts = [a[9], a[10]];
+    // 挡泥板先被车头压弯，贴上履带就被齿咬住往下扯（这块薄件不参与受力，只跟着车头位置和履带行程动）
+    const bend = clamp((this.tankPos.x + 5.62) / 0.4, 0, 1) * 0.42;
+    if (this.touched && bend >= 0.42) this.caught ??= a[8];
+    tank.tearFlap(this.caught === null ? bend : 0.42, this.caught === null ? 0 : Math.max(0, a[8] - this.caught));
     if (f.dirty[1]) this.open = this.wall!.update(a, this.wallAt, NODE_STRIDE);
     if (f.dirty[0]) {
       // 坦克车头逼到跟前，眼睛就往后座退，始终隔着将近一米看它压过来
@@ -150,6 +163,8 @@ export class Night {
     this.tankFwd.set(1, 0, 0).applyQuaternion(tank.group.quaternion);
     this.tankSide.set(0, 0, 1).applyQuaternion(tank.group.quaternion);
     for (const e of f.events) {
+      // 齿每挂住再撕开一次，车身就跟着一顿
+      if (e.type === 'rip' && e.torn) this.thump = Math.max(this.thump, Math.min(0.32, 0.1 + 0.1 * Math.hypot(...e.vel)));
       if (e.type === 'shatter' || e.type === 'crack') this.broken++;
       if (e.type === 'brick') {
         fx.crumble(e.pos[0], e.pos[1], e.pos[2], e.n, 1.1);
@@ -209,8 +224,11 @@ export class Night {
     yard.dome.position.copy(cabin.eye).addScaledVector(fwd, 0.12 + 0.2 * (1 - this.recoil)).y += 0.1 * cabin.room;
     yard.dome.intensity = this.touched && cabin.room > 0.12 ? 2.4 * nerves.filament : 0;
 
+    yard.spark.position.copy(fx.bite.pos).addScaledVector(fwd, -0.38).y -= 0.08; // 火星在履带朝车这一面
+    yard.spark.intensity = fx.bite.scrape > 0.03 ? fx.bite.scrape * (1.6 + 5 * Math.random()) : 0;
+
     this.thump *= Math.exp(-dt * 6);
-    this.shake = Math.max(this.shake * Math.exp(-dt * 5), this.thump);
+    this.shake = Math.max(this.shake * Math.exp(-dt * 5), this.thump, 0.3 * fx.bite.scrape);
     this.place(dt, cam);
     // 墙快撑不住的时候，墙后的光先亮起来
     const past = ['through', 'over', 'return', 'after', 'again', 'stay', 'leave', 'end'].includes(beat);
@@ -291,8 +309,9 @@ export class Night {
       this.lens(cam, portrait ? 58 : 42, 0.05);
       return;
     }
-    if (SHOTS[this.beat] && this.beat !== this.shot) {
-      this.shot = this.beat;
+    const next: Shot = this.beat === 'return' && this.tankPos.x < -0.2 ? 'peel' : this.beat;
+    if (SHOTS[next] && next !== this.shot) {
+      this.shot = next;
       this.shotAt = this.clock;
     }
     const [a, b, at, sec] = SHOTS[this.shot] ?? SHOTS.cave!;
@@ -362,6 +381,9 @@ export class Night {
       power: f.power * slow,
       broken: f.broken,
       car: V(cx, 0.8, cz),
+      bite: fx.bite.pos,
+      scrape: fx.bite.scrape,
+      rips: fx.bite.rips,
       grit,
       horn: this.nerves.horn,
       volt: this.nerves.volt,

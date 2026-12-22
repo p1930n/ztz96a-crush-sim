@@ -29,7 +29,7 @@ it('从街上拐进院子，炮口停在挡风玻璃前，不碰车也不碰墙'
   expect(w.wall!.held.every((v) => v === 1)).toBe(true);
 }, 60000);
 
-it('压过去：车扁了，砖墙断开倒下，砖块不穿地也不乱飞', () => {
+it('压过去再退回来：车扁了，砖墙断开倒下，铁皮被履带齿掀起来，都不穿地也不乱飞', () => {
   const cfg = yardConfig(0.105);
   cfg.tank = { x: -5.7, z: YARD.lane, yaw: 0 };
   const w = new World(cfg);
@@ -51,9 +51,22 @@ it('压过去：车扁了，砖墙断开倒下，砖块不穿地也不乱飞', (
   expect(down).toBeGreaterThan(30);
   // 墙顶 2.4 m，被拱起来可以，飞上天不行
   expect(high).toBeLessThan(3.4);
+  // 倒车：齿挂着铁皮往上卷，坦克走了又落回去
+  const steel = [...w.cleats.hold.keys()].filter((i) => w.cleats.hold[i] > 0);
+  const flat = steel.map((i) => p[3 * i + 1]);
+  let lifted = 0;
+  while (s.beat !== 'after' && w.time < 40) {
+    w.step(30, s.drive(see(w)).input);
+    lifted = Math.max(lifted, steel.filter((i, k) => p[3 * i + 1] > flat[k] + 0.3).length);
+  }
+  console.log(`倒车：最多同时掀起 ${lifted} 个节点，残骸 ${w.carHeight(0).toFixed(2)} m`);
+  expect(s.beat).toBe('after');
+  expect(lifted).toBeGreaterThan(15);
+  expect(w.carHeight(0)).toBeLessThan(1.0);
   for (let i = 0; i < w.body.n; i++) {
     if (w.body.w[i] === 0) continue;
     expect(p[3 * i + 1]).toBeGreaterThan(-0.02);
+    expect(p[3 * i + 1]).toBeLessThan(3.4);
     expect(Math.abs(p[3 * i])).toBeLessThan(30);
   }
 }, 60000);

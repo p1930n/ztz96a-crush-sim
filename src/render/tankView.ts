@@ -68,6 +68,8 @@ float vnoise(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
 }
 
 function hullParts() {
+  /** 右前挡泥板单独成件：顶上车以后会被履带扯掉 */
+  const flap = { camo: [] as G[], rubber: [] as G[] };
   const camo: G[] = [];
   const dark: G[] = [];
   const rubber: G[] = [];
@@ -90,7 +92,7 @@ function hullParts() {
       const z = (a: number, b: number): [number, number] => (s > 0 ? [a, b] : [-b, -a]);
       const out: G[] = [prism([[3.12, 1.08], [3.12, 1.11], [2.75, 1.16], [-3.08, 1.16], [-3.08, 1.12], [2.75, 1.12]], ...z(1.06, 1.715), 0.004)];
       // 前翼子板下折
-      out.push(at(box(0.42, 0.018, 0.64, 0.004), 3.2, 0.96, s * 1.39, 0, 0, -1.0));
+      (s > 0 ? flap.camo : out).push(at(box(0.42, 0.018, 0.64, 0.004), 3.2, 0.96, s * 1.39, 0, 0, -1.0));
       const boxes: [number, number, number][] = s > 0 ? [[1.55, 0.95, 0.24], [0.5, 1.05, 0.26], [-0.7, 1.2, 0.26], [-2.0, 1.25, 0.24]] : [[1.45, 0.8, 0.24], [0.45, 1.05, 0.26], [-0.75, 1.15, 0.26], [-1.75, 0.75, 0.24]];
       for (const [x, l, h] of boxes) {
         out.push(at(box(l - 0.03, h, 0.56, 0.02), x, 1.16 + h / 2, s * 1.39));
@@ -171,10 +173,10 @@ function hullParts() {
       camo.push(at(box(0.7, 0.05, 0.012, 0.003), x - 0.02, 1.07, s * 1.712));
     }
     // 前挡泥胶皮
-    rubber.push(at(box(0.3, 0.012, 0.6, 0.003), 3.33, 0.68, s * 1.39, 0, 0, -1.35));
+    (s > 0 ? flap.rubber : rubber).push(at(box(0.3, 0.012, 0.6, 0.003), 3.33, 0.68, s * 1.39, 0, 0, -1.35));
     rubber.push(at(box(0.34, 0.012, 0.6, 0.003), -3.16, 0.93, s * 1.39, 0, 0, 1.45));
   }
-  return { camo, dark, rubber, optic, lamps };
+  return { camo, dark, rubber, optic, lamps, flap };
 }
 
 function plainTorus(r: number, t: number): G {
@@ -372,6 +374,7 @@ export class TankView {
   readonly muzzle = new THREE.Vector3(MUZZLE, GUN_Y, 0);
   private turret = new THREE.Group();
   private gun = new THREE.Group();
+  private flap = new THREE.Group();
   /** 炮塔方向（左转为正）和炮管仰角，弧度 */
   turretYaw = 0;
   gunPitch = 0;
@@ -408,6 +411,10 @@ export class TankView {
       add(merge(part.optic), optic, to);
       to.matrixAutoUpdate = false;
     }
+    add(merge(h.flap.camo), camo, this.flap);
+    add(merge(h.flap.rubber), rubber, this.flap);
+    this.flap.matrixAutoUpdate = false;
+    this.group.add(this.flap);
     this.turret.add(this.gun);
     this.group.add(this.turret);
 
@@ -473,6 +480,17 @@ export class TankView {
     about(this.turret, RING_X, 0, new THREE.Matrix4().makeRotationY(this.turretYaw));
     about(this.gun, TRUNNION, GUN_Y, new THREE.Matrix4().makeRotationZ(this.gunPitch));
     this.turret.matrixWorldNeedsUpdate = this.gun.matrixWorldNeedsUpdate = true;
+  }
+
+  /** 右前挡泥板：被车头压弯多少弧度、被履带往下扯了多少米 */
+  tearFlap(bend: number, pulled: number) {
+    const { flap } = this;
+    flap.visible = pulled < 0.85;
+    flap.matrix
+      .makeTranslation(3.12 - 0.35 * pulled * pulled, 1.1 - pulled, 0)
+      .multiply(new THREE.Matrix4().makeRotationZ(-bend - 0.5 * pulled))
+      .multiply(new THREE.Matrix4().makeTranslation(-3.12, -1.1, 0));
+    flap.matrixWorldNeedsUpdate = true;
   }
 
   /** 让炮口对准世界坐标里的一点（null 则回正抬高）。每秒最多转 rate 弧度，返回还差多少。 */

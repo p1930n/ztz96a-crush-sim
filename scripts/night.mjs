@@ -1,5 +1,5 @@
 // 夜院逐帧推进并截图：node scripts/night.mjs <输出目录> <秒,秒,...> [auto|near] [宽x高]
-// 环境变量：BARE=1 隐藏界面；DPR=2 高清；CAM=x,y,z,tx,ty,tz,fov 自定机位
+// 环境变量：BARE=1 隐藏界面；DPR=2 高清；CAM=x,y,z,tx,ty,tz,fov 自定机位（多个用分号隔开）
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 const [dir = 'shots', times = '1,12,22', view = 'auto', size = '1280x720'] = process.argv.slice(2);
@@ -32,12 +32,23 @@ for (const T of times.split(',').map(Number)) {
       last = f.stats;
     }
     const ms = performance.now() - t0;
-    if (cam) { const c = cam.split(',').map(Number); a.camera.position.set(c[0], c[1], c[2]); a.camera.fov = c[6] || 40; a.camera.updateProjectionMatrix(); a.camera.lookAt(c[3], c[4], c[5]); }
-    a.render(0);
+    if (!cam) a.render(0);
     return { ms, h: last?.height[0], beat: a.night.beat, room: a.night.cabin.room, bay: a.night.cabin.bay, volt: a.night.nerves.volt, open: a.night.open, veil: a.night.veil, eye: a.camera.position.toArray().map((x) => +x.toFixed(2)), calls: a.renderer.info.render.calls, tris: a.renderer.info.render.triangles };
   }, [t, T, process.env.CAM]);
   t = T;
-  await p.screenshot({ path: `${dir}/night-${view}-${T}.png` });
+  const cams = process.env.CAM?.split(';') ?? [];
+  if (!cams.length) await p.screenshot({ path: `${dir}/night-${view}-${T}.png` });
+  for (const [i, cam] of cams.entries()) {
+    await p.evaluate((c) => {
+      const a = window.__app;
+      a.camera.position.set(c[0], c[1], c[2]);
+      a.camera.fov = c[6] || 40;
+      a.camera.updateProjectionMatrix();
+      a.camera.lookAt(c[3], c[4], c[5]);
+      a.render(0);
+    }, cam.split(',').map(Number));
+    await p.screenshot({ path: `${dir}/night-${view}-${T}${cams.length > 1 ? '-c' + i : ''}.png` });
+  }
   console.log(T, JSON.stringify(r, (k, v) => (typeof v === 'number' ? +v.toFixed(2) : v)));
 }
 await b.close();

@@ -5,7 +5,7 @@
  *
  * 局部坐标原点：车体中点正下方、静止时的地面高度。
  */
-import { G, SUBSTEP, TANK, WHEEL_X } from '../spec';
+import { CLEAT, G, SUBSTEP, TANK, WHEEL_X } from '../spec';
 import type { Range, SoftBody } from './softbody';
 
 const T = TANK;
@@ -59,6 +59,85 @@ const HULL: Poly[] = [
 const SHEAR = 0.06;
 
 const MAXSEG = 40;
+/** 翼子板下沿：勾着的铁皮转到这么高就被刮下来 */
+const SCRAPE = 0.95;
+/** 这么多个子步没有压力，没扎穿的铁皮就从齿上松开 */
+const LET_GO = 12;
+/** 齿尖周围的铁皮每个子步多拉长超限部分的几分之几；太快会碎成渣，拖不起整片 */
+const TEAR = 0.02;
+/** 钢齿在钢件上滑得比这快（m/s）才算刮擦 */
+const GRIND = 0.9;
+
+/** 一排齿从铁皮里挣脱出来（torn），或者在钢件上高速刮过去：位置、齿的速度 */
+export interface Rip {
+  torn: boolean;
+  pos: [number, number, number];
+  vel: [number, number, number];
+}
+/** 哪些节点能被齿勾住，以及眼下勾着谁。 */
+export class Cleats {
+  /** 每个节点最多拉得住多大力（N）；0 勾不住；负数是勾不住但会刮出火星的厚钢件 */
+  readonly hold: Float32Array;
+  /** 0 没勾着，1 左履带，2 右履带 */
+  readonly on: Uint8Array;
+  /** 勾在履带的哪个位置（沿履带的长度、横向） */
+  readonly u: Float64Array;
+  readonly z: Float32Array;
+  /** 已经犁开多长 */
+  readonly slot: Float32Array;
+  /** 铁皮在这里已经被扎穿、撕开：没有压力也还挂在齿上 */
+  readonly through: Uint8Array;
+  /** 多少个子步没受压了 */
+  readonly idle: Uint8Array;
+  /** 每个节点连着哪些边：link[from[i] .. from[i+1]] */
+  private from: Int32Array;
+  private link: Int32Array;
+  /** 眼下勾着多少处 */
+  count = 0;
+  rips: Rip[] = [];
+  /** 刮擦的接触点很多，隔几个报一个 */
+  skip = 0;
+  constructor(private b: SoftBody) {
+    const { n, eA, eB } = b;
+    this.hold = new Float32Array(n);
+    this.on = new Uint8Array(n);
+    this.u = new Float64Array(n);
+    this.z = new Float32Array(n);
+    this.slot = new Float32Array(n);
+    this.through = new Uint8Array(n);
+    this.idle = new Uint8Array(n);
+    this.from = new Int32Array(n + 2);
+    this.link = new Int32Array(2 * eA.length);
+    for (let e = 0; e < eA.length; e++) {
+      this.from[eA[e] + 2]++;
+      this.from[eB[e] + 2]++;
+    }
+    for (let i = 0; i <= n; i++) this.from[i + 1] += this.from[i];
+    for (let e = 0; e < eA.length; e++) {
+      this.link[this.from[eA[e] + 1]++] = e;
+      this.link[this.from[eB[e] + 1]++] = e;
+    }
+  }
+
+  /** 齿尖周围应力集中：铁皮就在这里被拉长、撕断，而不是把拉力传到远处 */
+  tear(i: number) {
+    const { p, eA, eB, eL, eL0, eY, eX, eOn, damage } = this.b;
+    for (let k = this.from[i]; k < this.from[i + 1]; k++) {
+      const e = this.link[k];
+      if (!eOn[e]) continue;
+      const a = 3 * eA[e],
+        c = 3 * eB[e];
+      const over = Math.hypot(p[a] - p[c], p[a + 1] - p[c + 1], p[a + 2] - p[c + 2]) - eL[e];
+      if (over < eY[e]) continue;
+      eL[e] += over * TEAR;
+      damage[i] += (over * TEAR) / (eL0[e] + 0.02);
+      if (eL[e] - eL0[e] > eX[e]) {
+        this.b.cutEdge(e);
+        this.through[i] = 1;
+      }
+    }
+  }
+}
 
 export class Tank {
   /** 重心位置、姿态、速度 */
@@ -113,8 +192,13 @@ export class Tank {
   private snx = new Float64Array(2 * MAXSEG);
   private sny = new Float64Array(2 * MAXSEG);
   private ex = new Float64Array(2 * MAXSEG);
+  /** 每段起点沿履带的长度 */
+  private arc = new Float64Array(2 * MAXSEG);
   private iFront = 0; // 前斜段下标
   private iRear = 0; // 后斜段下标
+
+  /** 履带对这块场地的附着系数 */
+  ground: number = T.muGround;
 
   constructor(x: number, z: number, yaw: number) {
     const w = 2 * Math.PI * T.suspensionFreq;
@@ -180,7 +264,7 @@ export class Tank {
 
   /** 根据当前悬挂位置重算两侧履带外轮廓。 */
   private outline() {
-    const { sx, sy, ex, snx, sny } = this;
+    const { sx, sy, ex, snx, sny, arc } = this;
     const t = T.trackThickness;
     for (let s = 0; s < 2; s++) {
       const px: number[] = [];
@@ -206,6 +290,7 @@ export class Tank {
       }
       this.nSeg = px.length - 1;
       const o = s * MAXSEG;
+      arc[o] = 0;
       for (let i = 0; i < this.nSeg; i++) {
         const dx = px[i + 1] - px[i],
           dy = py[i + 1] - py[i];
@@ -213,6 +298,7 @@ export class Tank {
         sx[o + i] = px[i];
         sy[o + i] = py[i];
         ex[o + i] = px[i + 1];
+        arc[o + i + 1] = arc[o + i] + L;
         // 行进方向 (dx,dy) 顺时针转 -90° 指向外侧
         snx[o + i] = -dy / L;
         sny[o + i] = dx / L;
@@ -288,7 +374,7 @@ export class Tank {
           ux /= over;
           uz /= over;
         }
-        const mu = (T.muGround * N) / STICK;
+        const mu = (this.ground * N) / STICK;
         const Fl = -mu * (ux * fX + uz * fZ),
           Ft = -mu * (ux * rX + uz * rZ);
         this.addForce(Fl * fX + Ft * rX, 0, Fl * fZ + Ft * rZ, px, cy, pz);
@@ -404,8 +490,79 @@ export class Tank {
       }
   }
 
+  /**
+   * 勾着铁皮的齿：把节点往它在履带上的位置拉，拉不动就犁过去，犁够长就脱钩。
+   * 返回是否还勾着。
+   */
+  private drag(b: SoftBody, c: Cleats, i: number): boolean {
+    const { p, q, m, damage } = b;
+    const { R, sx, sy, snx, sny, arc, nSeg } = this;
+    const side = c.on[i] - 1;
+    const o = side * MAXSEG;
+    const a = c.u[i] + this.travel[side];
+    let done = b.w[i] === 0 || a < 0 || a >= arc[o + nSeg] || (++c.idle[i] > LET_GO && !c.through[i]);
+    if (c.idle[i] > LET_GO) c.idle[i] = LET_GO;
+    const k = 3 * i;
+    if (!done) {
+      let j = 0;
+      while (a >= arc[o + j + 1]) j++;
+      const tx = sny[o + j],
+        ty = -snx[o + j];
+      const along = a - arc[o + j];
+      if (sy[o + j] + ty * along > SCRAPE) done = true;
+      const ax = p[k] - this.x,
+        ay = p[k + 1] - this.y,
+        az = p[k + 2] - this.z;
+      const ex = sx[o + j] + tx * along + snx[o + j] * NODE_R - (R[0] * ax + R[3] * ay + R[6] * az + T.cg.x),
+        ey = sy[o + j] + ty * along + sny[o + j] * NODE_R - (R[1] * ax + R[4] * ay + R[7] * az + T.cg.y),
+        ez = c.z[i] - (R[2] * ax + R[5] * ay + R[8] * az);
+      const et = ex * tx + ey * ty;
+      const en = Math.min(0, ex * snx[o + j] + ey * sny[o + j]); // 只往里拉，往外推归接触管
+      const cap = (c.hold[i] * H * H) / m[i];
+      const wide = cap * CLEAT.side;
+      const ct = Math.max(-cap, Math.min(cap, et)),
+        cn = Math.max(-cap * CLEAT.out, en),
+        cz = Math.max(-wide, Math.min(wide, ez));
+      const rest = Math.abs(et - ct);
+      const u = this.belt[side];
+      const vel: Rip['vel'] = [
+        this.vx + this.wy * az - this.wz * ay + (R[0] * tx + R[1] * ty) * u,
+        this.vy + this.wz * ax - this.wx * az + (R[3] * tx + R[4] * ty) * u,
+        this.vz + this.wx * ay - this.wy * ax + (R[6] * tx + R[7] * ty) * u,
+      ];
+      c.slot[i] += rest;
+      c.u[i] -= et - ct;
+      if (c.slot[i] > CLEAT.slot || Math.abs(et) > CLEAT.slot || en < -CLEAT.slot || Math.abs(ez) > CLEAT.slot * 1.6) {
+        done = true;
+        if (c.rips.length < 24) c.rips.push({ torn: true, pos: [p[k], p[k + 1], p[k + 2]], vel });
+        damage[i] += 0.35;
+      } else if (!done) {
+        const lx = tx * ct + snx[o + j] * cn,
+          ly = ty * ct + sny[o + j] * cn;
+        const cx = R[0] * lx + R[1] * ly + R[2] * cz,
+          cy = R[3] * lx + R[4] * ly + R[5] * cz,
+          cz_ = R[6] * lx + R[7] * ly + R[8] * cz;
+        p[k] += cx;
+        p[k + 1] += cy;
+        p[k + 2] += cz_;
+        const g = m[i] / (H * H);
+        this.beltDrag[side] += ct * g;
+        this.addForce(-cx * g, -cy * g, -cz_ * g, p[k], p[k + 1], p[k + 2]);
+        // 勾住之后和履带同速，不会被弹出去
+        for (let n = 0; n < 3; n++) q[k + n] = p[k + n] - vel[n] * H;
+        if (rest > 0) damage[i] += rest * 4;
+        c.tear(i);
+      }
+    }
+    if (done) {
+      c.on[i] = 0;
+      c.count--;
+    }
+    return !done;
+  }
+
   /** 与一辆车的全部节点求接触。返回接触节点数。 */
-  collide(b: SoftBody, r: Range): number {
+  collide(b: SoftBody, r: Range, cleats?: Cleats): number {
     const { p, q, w, m, damage, dirt } = b;
     const { R, sx, sy, ex, snx, sny, nSeg, iFront, iRear } = this;
     const half = T.trackWidth / 2 + NODE_R;
@@ -415,6 +572,7 @@ export class Tank {
       Z0 = this.z;
     let hits = 0;
     for (let i = r.n0; i < r.n1; i++) {
+      const hooked = cleats !== undefined && cleats.on[i] > 0 && this.drag(b, cleats, i);
       if (w[i] === 0) continue;
       const k = 3 * i;
       const ax = p[k] - X0,
@@ -556,7 +714,7 @@ export class Tank {
       let cx = 0,
         cy = 0,
         cz = 0;
-      if (s > 1e-9) {
+      if (s > 1e-9 && !hooked) {
         const e = Math.min(1, ((onHull ? T.muHull : T.muCar) * d) / s);
         cx = -dx * e;
         cy = -dy * e;
@@ -576,6 +734,22 @@ export class Tank {
         this.addForce(Fx, Fy, Fz, p[k], p[k + 1], p[k + 2]);
         this.hullForce += Fy * 0.03;
         continue;
+      }
+      if (cleats && cleats.hold[i] !== 0 && s > GRIND * H && svx * svx + svy * svy + svz * svz > GRIND * GRIND && d * g > CLEAT.press && ++cleats.skip % 25 === 0 && cleats.rips.length < 24)
+        cleats.rips.push({ torn: false, pos: [p[k], p[k + 1], p[k + 2]], vel: [svx, svy, svz] });
+      if (hooked) cleats!.idle[i] = 0;
+      else if (cleats && cleats.hold[i] > 0 && d * g > CLEAT.press) {
+        // 离最近一排齿够近就勾住
+        const o = side * MAXSEG;
+        const a = this.arc[o + seg] + (lx - sx[o + seg]) * tx + (ly - sy[o + seg]) * ty;
+        const u = a - this.travel[side];
+        if (Math.abs(u - Math.round(u / CLEAT.pitch) * CLEAT.pitch) < CLEAT.reach) {
+          cleats.on[i] = side + 1;
+          cleats.u[i] = u;
+          cleats.z[i] = lz;
+          cleats.slot[i] = cleats.idle[i] = cleats.through[i] = 0;
+          cleats.count++;
+        }
       }
       if (dirt[i] < 1) dirt[i] = Math.min(1, dirt[i] + 0.012);
       this.carForce[side] += Fy * 0.03;

@@ -25,6 +25,10 @@ export interface SoundFrame {
   power: number;
   broken: number;
   car: Vector3;
+  /** 履带齿刮车身：在哪儿、多猛 0..1、这一帧撕开几处 */
+  bite: Vector3;
+  scrape: number;
+  rips: number;
   /** 履带下压着多少玻璃渣 */
   grit: number;
   /** 喇叭：响度、电压 */
@@ -80,15 +84,15 @@ export class Sound {
   private ctx: AudioContext | null = null;
   private c!: BaseAudioContext;
   private master!: GainNode;
-  private src!: Record<'engine' | 'left' | 'right' | 'car' | 'horn' | 'wall', Source>;
-  private bank!: Record<'link' | 'squeak' | 'groan' | 'crumple' | 'boom' | 'glass' | 'grit' | 'brick' | 'tick' | 'tyre', Bank>;
+  private src!: Record<'engine' | 'left' | 'right' | 'car' | 'bite' | 'horn' | 'wall', Source>;
+  private bank!: Record<'link' | 'squeak' | 'groan' | 'crumple' | 'boom' | 'glass' | 'grit' | 'brick' | 'tick' | 'tyre' | 'rip' | 'claw', Bank>;
   private engine!: { beat: AudioBufferSourceNode; knock: AudioBufferSourceNode; low: BiquadFilterNode; body: GainNode; clack: GainNode; whine: OscillatorNode; air: GainNode };
   private tone!: { osc: OscillatorNode[]; gain: GainNode; drive: BiquadFilterNode };
   private rumble!: GainNode;
   private wet!: GainNode;
   private hush!: GainNode;
   private way = [0, 0];
-  private debt = { squeak: 0, crumple: 0, grit: 0, tick: 0 };
+  private debt = { squeak: 0, crumple: 0, grit: 0, tick: 0, claw: 0 };
   private nextGroan = 0;
   private heat = 0;
   private revs = 0;
@@ -146,6 +150,7 @@ export class Sound {
       left: new Source(c, this.master, room, 5, 2200),
       right: new Source(c, this.master, room, 5, 2200),
       car: new Source(c, this.master, room, 3.5, 7000),
+      bite: new Source(c, this.master, room, 3.5, 8000),
       horn: new Source(c, this.master, room, 4, 1500),
       wall: new Source(c, this.master, room, 5, 1600),
     };
@@ -267,6 +272,39 @@ export class Sound {
           for (let k = 0; k < 7; k++) this.ring(d, sr, rnd(0, 0.7) * T, [[rnd(1900, 7600), 1, rnd(0.001, 0.005)]], rnd(0.2, 1));
           this.hiss(d, sr, 0, 0.006, 0.5, 0.9);
         }, 0.6),
+      ),
+      // 一道齿把铁皮撕开：咔地一下咬进去，接着越撕越尖的一串裂响
+      rip: many(8, () =>
+        this.make(rnd(0.16, 0.36), (d, sr) => {
+          const T = d.length / sr;
+          this.ring(d, sr, 0, [[rnd(140, 230), 1.2, 0.02], [rnd(420, 700), 0.8, 0.014]], 1);
+          const f = rnd(900, 1500);
+          for (let t = 0.006; t < T * 0.85; t += rnd(0.0025, 0.0075)) {
+            const u = t / T;
+            this.ring(d, sr, t, [[f * (1 + 0.7 * u) * rnd(0.85, 1.2), 0.8, 0.0035], [rnd(2800, 5200), 0.5, 0.002]], rnd(0.3, 1) * (1 - u) ** 0.7);
+            this.hiss(d, sr, t, 0.0014, rnd(0.2, 0.6), 0.85);
+          }
+        }, 0.85),
+      ),
+      // 一块履带板的齿从钢板上刨过去：粗重的一下，带着金属尖叫的尾巴
+      claw: many(9, () =>
+        this.make(rnd(0.11, 0.2), (d, sr) => {
+          const T = d.length / sr;
+          const f = rnd(520, 860),
+            w = rnd(60, 110);
+          let ph = 0,
+            y = 0;
+          this.ring(d, sr, 0, [[rnd(110, 170), 1.4, 0.022], [rnd(300, 460), 0.9, 0.014], [rnd(1800, 2600), 0.35, 0.01]], 1);
+          for (let i = 0; i < d.length; i++) {
+            const u = i / d.length,
+              t = i / sr;
+            ph += (2 * Math.PI * f * (1 + 0.25 * u + rnd(-0.05, 0.05))) / sr;
+            y += (rnd(-1, 1) - y) * 0.55;
+            const chatter = 0.45 + 0.55 * Math.abs(Math.sin(Math.PI * w * t));
+            const saw = Math.sin(ph) + 0.7 * Math.sin(2 * ph + 1) + 0.6 * Math.sin(3 * ph) + 0.45 * Math.sin(5 * ph + 2) + 0.3 * Math.sin(7 * ph);
+            d[i] += (0.34 * saw + 0.9 * y) * chatter * Math.min(1, u * 9) * (1 - u) ** 0.8 * (T > 0 ? 0.8 : 0);
+          }
+        }, 0.85),
       ),
       brick: many(6, () =>
         this.make(rnd(0.3, 0.7), (d, sr) => {
@@ -451,6 +489,16 @@ export class Sound {
       this.debt.tick = rnd(-0.6, 0.6);
       this.hit(bank.tick, src.car, rnd(0.05, 0.22), rnd(0.7, 1.4));
     }
+    // 履带齿刨车身：打滑时每过一块板就刨一下，撕开的地方再加一声裂响
+    src.bite.place(ears, f.bite.x, f.bite.y, f.bite.z);
+    if (f.scrape > 0.02) {
+      this.debt.claw += (dt * f.slow * Math.max(Math.abs(a), Math.abs(b))) / PITCH;
+      while (this.debt.claw > 1) {
+        this.debt.claw -= 1;
+        this.hit(bank.claw, src.bite, rnd(0.6, 1.1) * (0.35 + 0.95 * f.scrape), rnd(0.8, 1.2) * pitch, rnd(0, 0.012));
+      }
+    }
+    for (let i = 0; i < Math.min(2, f.rips); i++) this.hit(bank.rip, src.bite, rnd(0.45, 0.95), rnd(0.7, 1.2) * pitch, rnd(0, 0.025));
     // 履带碾过玻璃渣
     this.debt.grit += dt * f.slow * Math.min(40, f.grit * 0.25) * Math.min(1, (Math.abs(a) + Math.abs(b)) * 1.5);
     k = 0;

@@ -1,5 +1,6 @@
 /** 碎玻璃、扬尘、排气、履带印和漏液。只影响画面，不参与受力。 */
 import * as THREE from 'three';
+import type { SimEvent } from '../sim/world';
 import { SUN } from './stage';
 
 const MAX_SHARDS = 3600;
@@ -90,7 +91,91 @@ class Grains {
   }
 }
 
+const MAX_SPARKS = 700;
+/** 火星：钢齿刮钢板时飞出来的亮点，拖一道短尾巴，落地弹一下就灭 */
+class Sparks {
+  readonly mesh: THREE.Mesh;
+  private p = new Float32Array(MAX_SPARKS * 3);
+  private v = new Float32Array(MAX_SPARKS * 3);
+  /** 年龄、寿命、粗细 */
+  private l = new Float32Array(MAX_SPARKS * 3);
+  private n = 0;
+  private live = 0;
+  readonly height = { value: 800 };
+
+  constructor() {
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0], 3));
+    g.setIndex([0, 2, 1, 2, 3, 1]);
+    for (const [k, a] of [['aP', this.p], ['aV', this.v], ['aL', this.l]] as const) g.setAttribute(k, new THREE.InstancedBufferAttribute(a, 3).setUsage(THREE.DynamicDrawUsage));
+    g.instanceCount = MAX_SPARKS;
+    this.mesh = new THREE.Mesh(
+      g,
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        uniforms: { uH: this.height },
+        vertexShader: `attribute vec3 aP, aV, aL; uniform float uH; varying float vT; varying float vU; varying float vS;
+void main(){ float t = aL.x / aL.y; vT = t; vU = position.x; vS = position.y;
+  if (t >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vec4 a = projectionMatrix * modelViewMatrix * vec4(aP, 1.0), b = projectionMatrix * modelViewMatrix * vec4(aP - aV * 0.016, 1.0);
+  if (a.w < 0.05 || b.w < 0.05) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  float asp = projectionMatrix[1][1] / projectionMatrix[0][0];
+  vec2 d = (a.xy / a.w - b.xy / b.w) * vec2(asp, 1.0); d = length(d) > 1e-5 ? normalize(d) : vec2(1.0, 0.0);
+  float w = max(1.1 / uH, aL.z * projectionMatrix[1][1] / a.w);
+  vec4 p = mix(b, a, position.x); p.xy += (vec2(-d.y, d.x) * position.y + d * (position.x * 2.0 - 1.0) * 0.8) * w * vec2(1.0 / asp, 1.0) * p.w; gl_Position = p; }`,
+        fragmentShader: `varying float vT; varying float vU; varying float vS;
+void main(){ float e = (1.0 - abs(vS)) * mix(0.15, 1.0, vU * vU);
+  vec3 c = mix(vec3(6.0, 4.2, 2.2), vec3(3.0, 0.9, 0.12), smoothstep(0.0, 0.8, vT));
+  gl_FragColor = vec4(c * e * (1.0 - vT * vT), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+      }),
+    );
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 6;
+    this.reset();
+  }
+  reset() {
+    for (let i = 0; i < MAX_SPARKS; i++) this.l.set([9, 1, 0], 3 * i);
+    this.live = 0.01;
+  }
+  add(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number) {
+    const i = this.n++ % MAX_SPARKS;
+    this.p.set([x, y, z], 3 * i);
+    this.v.set([vx, vy, vz], 3 * i);
+    this.l.set([0, life, size], 3 * i);
+    this.live = Math.max(this.live, life);
+  }
+  update(dt: number) {
+    this.mesh.visible = this.live > 0;
+    if (this.live <= 0) return;
+    this.live -= dt;
+    const { p, v, l } = this;
+    const drag = Math.exp(-dt * 1.4);
+    for (let i = 0; i < 3 * MAX_SPARKS; i += 3) {
+      if (l[i] >= l[i + 1]) continue;
+      l[i] += dt;
+      v[i + 1] -= 9.81 * dt;
+      for (let c = 0; c < 3; c++) p[i + c] += (v[i + c] *= drag) * dt;
+      if (p[i + 1] < 0.01 && v[i + 1] < 0) {
+        p[i + 1] = 0.01;
+        v[i + 1] *= -0.35;
+        v[i] *= 0.7;
+        v[i + 2] *= 0.7;
+      }
+    }
+    for (const k of ['aP', 'aV', 'aL']) this.mesh.geometry.getAttribute(k).needsUpdate = true;
+  }
+}
+
 export class Effects {
+  readonly sparks = new Sparks();
+  /** 履带齿这一帧在哪儿刮车身、多猛（0..1）、撕开几处 */
+  readonly bite = { pos: new THREE.Vector3(0, 0.6, 0), scrape: 0, rips: 0 };
   readonly group = new THREE.Group();
   readonly glass = new Grains(
     new THREE.BoxGeometry(1, 0.62, 0.8),
@@ -122,7 +207,7 @@ export class Effects {
   private leaks: { mesh: THREE.Mesh; amount: { value: number }; on: boolean }[] = [];
 
   constructor() {
-    this.group.add(this.glass.mesh, this.brick.mesh);
+    this.group.add(this.glass.mesh, this.brick.mesh, this.sparks.mesh);
 
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.BufferAttribute(this.pPos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -203,6 +288,8 @@ void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不�
   reset() {
     this.glass.reset();
     this.brick.reset();
+    this.sparks.reset();
+    this.bite.scrape = this.bite.rips = 0;
     for (let i = 0; i < MAX_PUFFS; i++) this.pLife[4 * i] = 9;
     (this.marks.geometry.getAttribute('position').array as Float32Array).fill(0);
     this.marks.geometry.getAttribute('position').needsUpdate = true;
@@ -228,6 +315,36 @@ void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不�
       const p = [0, 1, 2].map((c) => pos[3 * t[0] + c] * (1 - a - b) + pos[3 * t[1] + c] * a + pos[3 * t[2] + c] * b);
       const v = [0, 1, 2].map((c) => push.getComponent(c) * (0.2 + Math.random()) + (Math.random() - 0.5) * 1.3);
       this.glass.add(p[0], p[1], p[2], v[0], v[1], v[2], 0.006 + Math.random() ** 2 * 0.012);
+    }
+  }
+
+  /** 每收到一帧仿真结果调用一次 */
+  bites(events: SimEvent[]) {
+    const { bite } = this;
+    let hot = 0;
+    bite.rips = 0;
+    for (const e of events) {
+      if (e.type !== 'rip') continue;
+      if (Math.hypot(...e.vel) > 0.8) hot++;
+      if (e.torn) bite.rips++;
+      bite.pos.lerp(new THREE.Vector3(...e.pos), e.torn ? 0.3 : 0.1);
+      this.scrape(e.pos, e.vel, e.torn);
+    }
+    bite.scrape += (Math.min(1, hot / 9) - bite.scrape) * (hot ? 0.6 : 0.18);
+  }
+  /** 钢齿刮过钢板。vel 是齿的速度；低于 0.8 m/s 只撕不冒火星 [估算] */
+  private scrape(pos: [number, number, number], vel: [number, number, number], torn: boolean) {
+    const s = Math.hypot(...vel);
+    if (s < 0.8) return;
+    const n = Math.min(9, (torn ? 3 : 1.2) * s * (0.4 + Math.random()));
+    for (let k = 0; k < n; k++) {
+      const f = 0.5 + Math.random() ** 2 * 1.9;
+      const e = 0.35 + 0.45 * s;
+      this.sparks.add(
+        pos[0] + (Math.random() - 0.5) * 0.06, Math.max(0.02, pos[1]), pos[2] + (Math.random() - 0.5) * 0.06,
+        vel[0] * f + (Math.random() - 0.5) * e * 2, vel[1] * f + (Math.random() - 0.2) * e * 2, vel[2] * f + (Math.random() - 0.5) * e * 2.4,
+        0.16 + Math.random() ** 2 * 0.75, 0.0013 + Math.random() * 0.0016,
+      );
     }
   }
 
@@ -329,11 +446,13 @@ void main(){ float r = length(u) + (n(u * 2.6 + uSeed) - 0.5) * 0.55 + (n(u * 8.
 
   update(dt: number, viewH: number) {
     (this.puffs.material as THREE.ShaderMaterial).uniforms.uH.value = viewH / 2;
+    this.sparks.height.value = viewH / 2;
     for (const l of this.leaks) l.amount.value += (0.62 - l.amount.value) * (1 - Math.exp(-dt * 0.22));
     if (dt <= 0) return;
 
     this.glass.update(dt);
     this.brick.update(dt);
+    this.sparks.update(dt);
 
     const drag = Math.exp(-dt * 1.7);
     for (let i = 0; i < MAX_PUFFS; i++) {

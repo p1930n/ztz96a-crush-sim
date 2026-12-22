@@ -1,9 +1,9 @@
 /** 把坦克和若干辆车放进同一个世界，按固定子步推进，并收集给画面和声音用的事件。 */
-import { CAR, SUBSTEP } from '../spec';
+import { CAR, CLEAT, SUBSTEP } from '../spec';
 import { buildCar, type CarBuild, type Placement } from './car';
 import { BlockContacts, buildWall, type WallBuild, type WallSpec } from './rubble';
 import { PAIR_EVERY, SoftBody, SoftBuilder } from './softbody';
-import { Tank, type DriveInput } from './tank';
+import { Cleats, Tank, type DriveInput } from './tank';
 
 export interface SceneConfig {
   cars: Placement[];
@@ -12,6 +12,8 @@ export interface SceneConfig {
   spacing: number;
   /** 车后面的砖墙；没有就不建 */
   wall?: WallSpec;
+  /** 履带对地面的附着系数，不给就按干硬地面 */
+  ground?: number;
 }
 
 export type SimEvent =
@@ -19,6 +21,8 @@ export type SimEvent =
   | { type: 'crack'; car: number; panel: number }
   | { type: 'burst'; car: number; wheel: number; pos: [number, number, number] }
   | { type: 'wake'; car: number }
+  /** 履带齿撕开铁皮（torn）或高速刮过钢件：位置、齿的速度 */
+  | { type: 'rip'; torn: boolean; pos: [number, number, number]; vel: [number, number, number] }
   /** 灰缝断裂：位置和断了几处 */
   | { type: 'brick'; pos: [number, number, number]; n: number };
 
@@ -67,6 +71,7 @@ export class World {
   readonly tank: Tank;
   readonly wall: WallState | null = null;
   readonly events: SimEvent[] = [];
+  readonly cleats: Cleats;
   time = 0;
   private tick = 0;
   private hRest0: Float64Array;
@@ -94,8 +99,23 @@ export class World {
       for (let i = c0; i < c1; i++) if (b.clusters[i].nodes.length > b.clusters[c.frame].nodes.length) c.frame = i;
     }
     this.hRest0 = this.body.hR.slice();
+    this.cleats = this.bite();
     this.tank = new Tank(cfg.tank.x, cfg.tank.z, cfg.tank.yaw);
+    if (cfg.ground) this.tank.ground = cfg.ground;
     this.settle();
+  }
+
+  /** 外板和车身内部的钢板能被履带齿勾住；发动机勾不住但会刮出火星；玻璃、轮胎都不行 */
+  private bite(): Cleats {
+    const { body } = this;
+    const c = new Cleats(body);
+    for (const { build } of this.cars) {
+      for (const s of build.blocks) if (s.name === 'engine' || s.name === 'gearbox') for (const t of s.tris) for (const i of t) c.hold[i] = -1;
+      for (const s of build.sheets) for (const t of s.tris) for (const i of t) c.hold[i] = CLEAT.steel;
+      for (const { def, range } of build.panels)
+        if (def.material === 'paint') c.hold.fill(def.name.startsWith('bumper') ? CLEAT.plastic : CLEAT.steel, range.n0, range.n1);
+    }
+    return c;
   }
 
   /** 先让车在自重下沉降到静止，免得第一次被碰到时先抖一下。 */
@@ -150,7 +170,7 @@ export class World {
       }
       for (const c of active) {
         const r = c.build.range;
-        c.contacts = tank.collide(body, r);
+        c.contacts = tank.collide(body, r, this.cleats);
         if (c.contacts) c.touched = true;
         body.ground(r, CAR.muGround);
         const v = body.finish(r, SUBSTEP);
@@ -160,6 +180,7 @@ export class World {
       this.time += SUBSTEP;
     }
     for (let i = 0; i < cars.length; i++) if (cars[i].awake) this.checkBreakage(i);
+    for (const rip of this.cleats.rips.splice(0)) this.events.push({ type: 'rip', ...rip });
     if (wall?.awake) this.checkWall(wall);
   }
 

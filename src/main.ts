@@ -185,6 +185,7 @@ function moveTo(v: Venue) {
     tank.pose();
     fx.light.uAmb.value = 1;
     for (const c of fx.light.uLC.value) c.setScalar(0);
+    tank.tearFlap(0, 0);
   }
   document.body.classList.toggle('yard', v === 'yard');
 }
@@ -267,6 +268,7 @@ function apply(f: Frame, slow: number) {
     if (f.dirty[i]) c.update(a, TANK_FLOATS + i * template.n * NODE_STRIDE);
   });
 
+  fx.bites(f.events);
   for (const e of f.events) {
     if (e.type === 'shatter') {
       const p = template.build.panels[e.panel];
@@ -653,6 +655,9 @@ function rangeSound(f: Frame): SoundFrame {
     power: s.power * state.slow,
     broken: s.broken,
     car: new THREE.Vector3(cx, 0.8, cz),
+    bite: fx.bite.pos,
+    scrape: fx.bite.scrape,
+    rips: fx.bite.rips,
     grit: 0,
     horn: 0,
     volt: 1,
