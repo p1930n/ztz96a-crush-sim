@@ -479,8 +479,18 @@ input[type='range'] {
 }
 /* 横过来的手机：高度不够，收起次要读数，视角按钮改成横排 */
 @media (max-width: 960px) and (max-height: 480px) {
+  #venue {
+    left: calc(var(--gap) + env(safe-area-inset-left));
+    top: calc(var(--gap) + 52px + env(safe-area-inset-top));
+  }
+  .yard #venue {
+    top: calc(var(--gap) + env(safe-area-inset-top));
+  }
   #tools {
     flex-direction: row;
+    top: calc(var(--gap) + 108px + env(safe-area-inset-top));
+    left: calc(var(--gap) + env(safe-area-inset-left));
+    right: auto;
   }
   #sound {
     margin: 0 0 0 4px;

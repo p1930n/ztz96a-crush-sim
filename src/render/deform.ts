@@ -163,6 +163,10 @@ export class BoundMesh {
         b1 = dot(cross(q, e2), N) / nn;
         b2 = dot(cross(e1, q), N) / nn;
       }
+      // 点离三角形太远时修正会发散，静止时就对不上；改成跟着三角形整体走
+      const m = unit([0, 1, 2].map((c) => (1 - b1 - b2) * r.nrm[3 * t[0] + c] + b1 * r.nrm[3 * t[1] + c] + b2 * r.nrm[3 * t[2] + c]) as V3);
+      const miss = Math.hypot(...[0, 1, 2].map((k) => e1[k] * b1 + e2[k] * b2 + m[k] * off - d[k]));
+      if (!(miss < 1.5e-3) || Math.min(b1, b2, 1 - b1 - b2) < -0.6) return this.bindPoint(r, t, P, n, uv, 1);
     }
     return this.vertex(r, t, b1, b2, off, n, P, uv, mode);
   }

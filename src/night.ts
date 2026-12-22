@@ -213,10 +213,12 @@ export class Night {
     yard.blinker.position.copy(l.pos).add(r.pos).multiplyScalar(0.5).addScaledVector(fwd, -0.45).y = 0.82;
     const flash = nerves.blink * (0.25 + 0.75 * nerves.filament);
     yard.blinker.intensity = 7 * flash;
+    yard.blinker.color.set(0xff8a1e);
     if (this.inside && this.recoil > 0.35) {
       // 退到后座以后，看见的是车尾双闪打在身后砖墙上、再反射进来的橙光
       yard.blinker.position.copy(cabin.eye).addScaledVector(fwd, -0.7).y += 0.02;
       yard.blinker.intensity = 6.5 * flash;
+      yard.blinker.color.set(0xff9a40); // 蓝分量高一点，内饰的着色器就当它是车里的光，不压暗
     }
 
     // 防盗灯平时一秒眨一下，警报响了就急促地闪

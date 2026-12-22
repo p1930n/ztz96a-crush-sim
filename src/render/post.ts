@@ -55,15 +55,15 @@ vec4 ppReflect(vec3 view, vec3 n, float rough) {
   vec3 r = reflect(normalize(view), n);
   vec3 a = (ppFrom * vec4(view, 1.0)).xyz, d = mat3(ppFrom) * r;
   float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  float t0 = 0.0, t = 0.03 + 0.05 * j; vec2 uv = vec2(0.0); bool hit = false;
-  for (int i = 0; i < 30; i++) {
+  float t0 = 0.0, t = 0.03 + 0.03 * j; vec2 uv = vec2(0.0); bool hit = false;
+  for (int i = 0; i < 40; i++) {
     vec3 q = a + d * t;
     if (q.z > -0.05) break;
     uv = ppUv(q);
     if (min(uv.x, uv.y) < 0.0 || max(uv.x, uv.y) > 1.0) break;
     float z = textureLod(ppAO, uv, 0.0).g, over = -q.z - z;
-    if (over > 0.0 && over < 0.12 + (t - t0) * 1.6) { hit = true; break; }
-    t0 = t; t = t * 1.2 + 0.035;
+    if (over > 0.0 && over < 0.45 + (t - t0) * 1.6) { hit = true; break; }
+    t0 = t; t = t * 1.14 + 0.03;
   }
   if (!hit) return vec4(0.0);
   for (int i = 0; i < 5; i++) {
@@ -71,7 +71,7 @@ vec4 ppReflect(vec3 view, vec3 n, float rough) {
     if (-q.z > textureLod(ppAO, u, 0.0).g) { t = m; uv = u; } else t0 = m;
   }
   vec2 e = smoothstep(vec2(0.0), vec2(0.08), uv) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uv);
-  float lod = clamp(log2(1.0 + rough * t * 60.0), 0.0, 5.0);
+  float lod = clamp(log2(1.6 + rough * t * 60.0), 0.0, 5.0);
   return vec4(textureLod(ppPrev, uv, lod).rgb, e.x * e.y * smoothstep(0.65, 0.35, rough));
 }
 #else
@@ -178,7 +178,7 @@ void main(){
 ${Array.from(
   { length: BEAMS },
   (_, i) => `  if (uLC[${i}].r + uLC[${i}].b > 0.0 && span(O, D, uLP[${i}], uLD[${i}], uLK[${i}].x, far, t)) {
-    float ph = dot(D, uLD[${i}]), g = 0.55; ph = 0.0796 * (1.0 - g * g) / pow(1.0 + g * g + 2.0 * g * ph, 1.5) + 0.02;
+    float ph = dot(D, uLD[${i}]), g = 0.38; ph = 0.0796 * (1.0 - g * g) / pow(1.0 + g * g + 2.0 * g * ph, 1.5) + 0.02;
     float dt = (t.y - t.x) / float(uSteps), acc = 0.0;
     for (int k = 0; k < uSteps; k++) { vec3 p = O + D * (t.x + (float(k) + j) * dt), r = p - uLP[${i}]; float d = length(r), c = dot(r / d, uLD[${i}]);
       float v = smoothstep(uLK[${i}].x, uLK[${i}].y, c) / max(d * d, 0.09) * pow(clamp(1.0 - pow(d / uLK[${i}].z, 4.0), 0.0, 1.0), 2.0) * smoothstep(0.05, 0.25, d);

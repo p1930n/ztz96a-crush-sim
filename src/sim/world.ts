@@ -313,12 +313,18 @@ export class World {
     });
   }
 
-  /** 车身残骸高度：外板节点高度的 92 分位。 */
+  /** 车身残骸高度：外板节点高度的 92 分位。被履带卷走、离开车身的铁皮不算。 */
   carHeight(ci: number): number {
-    const c = this.cars[ci];
-    const ys: number[] = [];
-    for (const p of c.build.panels) for (let i = p.range.n0; i < p.range.n1; i++) if (this.body.w[i] > 0) ys.push(this.body.p[3 * i + 1]);
-    ys.sort((a, b) => a - b);
+    const { p, w } = this.body;
+    const on: number[] = [];
+    for (const { range } of this.cars[ci].build.panels) for (let i = range.n0; i < range.n1; i++) if (w[i] > 0) on.push(i);
+    const mid = (k: number) => on.map((i) => p[3 * i + k]).sort((x, y) => x - y)[on.length >> 1];
+    const x = mid(0),
+      z = mid(2);
+    const ys = on
+      .filter((i) => Math.hypot(p[3 * i] - x, p[3 * i + 2] - z) < 0.5 * CAR.length)
+      .map((i) => p[3 * i + 1])
+      .sort((x, y) => x - y);
     return ys[Math.floor(ys.length * 0.92)] ?? 0;
   }
 }

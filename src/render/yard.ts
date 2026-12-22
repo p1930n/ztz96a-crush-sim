@@ -27,7 +27,7 @@ export interface DustLight {
 
 export class Yard {
   readonly scene = new THREE.Scene();
-  readonly look: Look = { exposure: 1.55, bloom: 0.06, dust: 0.022, contrast: 1.12, saturation: 1.08, gain: 1.1, grain: 0.018, vignette: 0.32, tint: [0.95, 1, 1.1], reflect: true, mud: 0.6 };
+  readonly look: Look = { exposure: 1.55, bloom: 0.06, dust: 0.015, contrast: 1.12, saturation: 1.08, gain: 1.1, grain: 0.018, vignette: 0.32, tint: [0.95, 1, 1.1], reflect: true, mud: 0.6 };
   /** 会在空气里照出光束的灯，带影子的在前 */
   readonly beams: THREE.SpotLight[] = [];
   readonly ground: GroundUniforms = {

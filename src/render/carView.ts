@@ -5,10 +5,11 @@ import { carField, carNormal, onSurface, OVERLAYS, type V3 } from '../geometry/c
 import { pointAt, triangulate, type P2 } from '../geometry/mesh2d';
 import { buildCar, type CarBuild, type PanelBuild, type Tri } from '../sim/car';
 import { SoftBuilder } from '../sim/softbody';
-import { applySkin, grainSkin, LAMP_FRONT, LAMP_REAR, paintSkin, plateSkin, tyreSkin } from './carSkin';
+import { applySkin, dashSkin, doorSkin, grainSkin, indoor, LAMP_FRONT, LAMP_REAR, paintSkin, plateSkin, seatSkin, tyreSkin } from './carSkin';
+import { addInterior } from './interior';
 import { accumulateNormals, BoundMesh, deformable, nodeTexture, Rest, type NodeTextures } from './deform';
 
-type Slot = 'paint' | 'glass' | 'windshield' | 'black' | 'chrome' | 'lamp' | 'tail' | 'plate' | 'amber' | 'tyre' | 'rim' | 'hub' | 'inner' | 'fabric' | 'metal' | 'liner' | 'mirror';
+type Slot = 'paint' | 'glass' | 'windshield' | 'black' | 'chrome' | 'lamp' | 'tail' | 'plate' | 'amber' | 'tyre' | 'rim' | 'hub' | 'inner' | 'dash' | 'door' | 'seat' | 'metal' | 'liner' | 'mirror' | 'lens';
 
 export interface CarTemplate {
   n: number;
@@ -261,28 +262,9 @@ export function carTemplate(spacing: number, sub: number): CarTemplate {
   });
 
   for (const s of build.sheets) coarse(m(s.name === 'pillarB' ? 'liner' : 'inner'), rest, s.tris);
-  for (const s of build.blocks) coarse(m(s.name === 'seat' || s.name === 'bench' ? 'fabric' : s.name === 'dash' ? 'liner' : 'metal'), rest, s.tris, s.name !== 'radiator');
+  for (const s of build.blocks) if (s.name === 'engine' || s.name === 'gearbox' || s.name === 'radiator') coarse(m('metal'), rest, s.tris, s.name !== 'radiator');
 
-  // 方向盘、仪表罩绑在仪表台上，后视镜绑在风挡上
-  {
-    const dash = build.blocks.find((s) => s.name === 'dash')!.tris;
-    const near = (tris: Tri[], c: V3) => {
-      const d = (t: Tri) => Math.hypot(...[0, 1, 2].map((k) => (rest.p(t[0])[k] + rest.p(t[1])[k] + rest.p(t[2])[k]) / 3 - c[k]));
-      return [tris.reduce((a, t) => (d(t) < d(a) ? t : a))];
-    };
-    const on = near(dash, [0.52, 0.8, -0.33]);
-    const wheel = (g: THREE.BufferGeometry) => m('liner').attach(rest, on, g.rotateY(Math.PI / 2).rotateZ(-0.42).translate(0.36, 0.87, -0.33), 'whole');
-    wheel(new THREE.TorusGeometry(0.186, 0.0155, 12, 56));
-    wheel(new THREE.CylinderGeometry(0.062, 0.075, 0.05, 28).rotateX(Math.PI / 2).translate(0, -0.01, 0));
-    for (const a of [0, Math.PI, -Math.PI / 2]) wheel(new THREE.BoxGeometry(0.14, 0.03, 0.014).translate(0.115, 0, 0).rotateZ(a));
-    m('liner').attach(rest, on, new THREE.CylinderGeometry(0.03, 0.036, 0.26, 16).rotateZ(Math.PI / 2 - 0.42).translate(0.47, 0.82, -0.33), 'whole');
-    const hood = new THREE.SphereGeometry(1, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2).scale(0.12, 0.085, 0.21).translate(0.62, 0.87, -0.33);
-    m('liner').attach(rest, near(dash, [0.6, 0.88, -0.33]), hood, 'whole');
-    const ws = build.panels.find((p) => p.def.name === 'windshield')!;
-    const up = near(ws.tris, [0.3, 1.37, 0]);
-    m('liner').attach(rest, up, new THREE.BoxGeometry(0.035, 0.072, 0.25).rotateY(0.24).translate(0.29, 1.3, 0), 'whole');
-    m('mirror').attach(rest, up, new THREE.PlaneGeometry(0.235, 0.06).rotateY(-Math.PI / 2 + 0.24).translate(0.271, 1.3, 0.0), 'whole');
-  }
+  addInterior(m, rest, build);
 
   const geo = new Map<Slot, THREE.BufferGeometry>();
   for (const [k, v] of slot) geo.set(k, v.geometry());
@@ -366,6 +348,7 @@ if (uCrack > 0.0) {
       chrome: std('plain', { color: 0xc9ced2, metalness: 1, roughness: 0.16, side: THREE.DoubleSide }),
       lamp: std('lamp', { color: 0xffffff, clearcoat: 1, clearcoatRoughness: 0.02, side: THREE.DoubleSide }, lit(true)),
       tail: std('tail', { color: 0xffffff, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, emissive: 0x070001 }, lit(false)),
+      lens: std('plain', { color: 0xb9b6ab, roughness: 0.35, side: THREE.DoubleSide }),
       amber: std('plain', { color: 0xc46a10, roughness: 0.25, side: THREE.DoubleSide }),
       plate: std('plate', { color: 0xffffff, roughness: 0.42, side: THREE.DoubleSide }, plateSkin),
       tyre: std('tyre', { color: 0x141414, roughness: 0.88, side: THREE.DoubleSide }, tyreSkin),
@@ -378,8 +361,13 @@ if (uCrack > 0.0) {
           .replace('#include <common>', '#include <common>\nuniform sampler2D tBehind;')
           .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += texture2D(tBehind, vec2(1.0 - (vRest.z + 0.1175) / 0.235, (vRest.y - 1.27) / 0.06)).rgb * 0.22;');
       }),
-      liner: std('leather', { color: 0x17181a, roughness: 0.68, side: THREE.DoubleSide }, grainSkin(9, 0.55, 0.05)),
-      fabric: std('leather', { color: 0x2b2d31, roughness: 0.92, side: THREE.DoubleSide }, grainSkin(9, 0.55, 0.05)),
+      liner: std('leather', { color: 0x17181a, roughness: 0.68, side: THREE.DoubleSide }, (s) => {
+        grainSkin(9, 0.55, 0.05)(s);
+        indoor(s);
+      }),
+      dash: std('dash', { color: 0xffffff, side: THREE.DoubleSide }, dashSkin),
+      door: std('door', { color: 0xffffff, side: THREE.DoubleSide }, doorSkin),
+      seat: std('seat', { color: 0xffffff, side: THREE.DoubleSide }, seatSkin),
       metal: std('metal', { color: 0x5d6165, metalness: 0.7, roughness: 0.55, side: THREE.DoubleSide }, (s) => {
         // 发动机、变速箱：铸铁件的油泥、散热筋和螺栓，不然就是个光板方块
         s.fragmentShader = s.fragmentShader.replace(
@@ -398,7 +386,7 @@ if (uCrack > 0.0) {
       mesh.name = slot;
       mesh.frustumCulled = false;
       const clear = slot === 'glass' || slot === 'windshield';
-      mesh.castShadow = !clear;
+      mesh.castShadow = !clear && slot !== 'dash'; // 大灯几乎贴着仪表台面照过来，自己投影会出网纹
       mesh.receiveShadow = !clear;
       mesh.customDepthMaterial = depth;
       if (clear) mesh.renderOrder = 2;

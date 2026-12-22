@@ -114,7 +114,7 @@ const RUBBER = /* glsl */ `
   vec4 g1 = texture2D(tGa, uv * 2.2 + o), g2 = texture2D(tGa, uv * 0.6 + o.yx), gn = texture2D(tGb, uv * 2.2 + o), m1 = texture2D(tMa, uv * 1.6 + o), mn = texture2D(tMb, uv * 1.6 + o);
   vec3 c = vec3(0.021, 0.0205, 0.020) * (0.8 + 0.5 * g1.g); c = mix(c, vec3(0.075, 0.072, 0.068), vWear.x * 0.35 * g1.r);
   float dust = 0.12 + 0.42 * smoothstep(0.25, 0.85, g2.r), mud = smoothstep(0.62, 0.86, m1.a + 0.15 * (g2.r - 0.5)) * uMud;
-  c = mix(c, DUST * 0.62, dust * 0.62); c = mix(c, m1.rgb * m1.rgb * 0.72, mud * 0.85);
+  c = mix(c, DUST * vec3(0.50, 0.53, 0.58), dust * 0.42); c = mix(c, m1.rgb * m1.rgb * 0.72, mud * 0.55);
   vec2 nn = (gn.xy * 2.0 - 1.0) * 0.5 * (1.0 - mud) + (mn.xy * 2.0 - 1.0) * 0.7 * mud; pN = t * nn.x + b * nn.y;
   diffuseColor.rgb = c; pR = mix(0.78 + 0.12 * g1.g, 0.96, max(dust * 0.7, mud)); pM = 0.0;
 }`;
@@ -138,8 +138,8 @@ export function tankMaterial(kind: Kind, p: THREE.MeshStandardMaterialParameters
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + body)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = pR;')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = pM;')
-      // 车底下的地面照不到太阳，朝下的面别按空地的反光算
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n{ float k = 1.0 - (vWear.z > 0.0 ? 0.25 : (0.30 + 0.45 * max(0.0, -normalize(vOn).y)) * smoothstep(1.25, 0.55, vO.y)); reflectedLight.indirectDiffuse *= k; reflectedLight.indirectSpecular *= k; }')
+      // 车底下的地面照不到太阳，朝下的面别按空地的反光算；全景图里是红土地，这里是灰水泥地，反光的颜色也要改过来
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n{ float k = 1.0 - (vWear.z > 0.0 ? 0.25 : (0.30 + 0.45 * max(0.0, -normalize(vOn).y)) * smoothstep(1.25, 0.55, vO.y)); reflectedLight.indirectDiffuse *= k; reflectedLight.indirectSpecular *= k; float dn = 0.75 * smoothstep(0.0, 0.6, -normalize(vOn).y); vec3 lw = vec3(0.2126, 0.7152, 0.0722), gc = vec3(1.02, 1.0, 0.96); reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, dot(irradiance, lw) * RECIPROCAL_PI * k * material.diffuseContribution * gc, dn); reflectedLight.indirectSpecular = mix(reflectedLight.indirectSpecular, dot(reflectedLight.indirectSpecular, lw) * gc, dn); }')
       // 小坑小点的法线是按物体坐标算的，借顶点法线和它的插值把方向带到视空间
       .replace(
         '#include <normal_fragment_maps>',

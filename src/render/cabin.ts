@@ -95,7 +95,7 @@ export class Cabin {
     const k = (at.y - this.r0.floor.y) / full;
     this.eye.copy(f).addScaledVector(fwd, at.x - this.r0.floor.x).addScaledVector(right, at.z - this.r0.floor.z);
     this.eye.y = Math.max(0.17, Math.min(f.y + room * k, top - 0.075));
-    this.led.copy(this.mean(this.dash, a, o, stride)).y += 0.035;
+    this.led.copy(this.mean(this.dash, a, o, stride)).y += 0.104;
     this.bay = this.mean(this.hood, a, o, stride).y / this.r0.hood;
     this.near.forEach((n, s) => {
       const c = this.mean(n, a, o, stride);

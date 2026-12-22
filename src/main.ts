@@ -389,6 +389,8 @@ function text(id: string, s: string) {
   if (e.textContent !== s) e.textContent = s;
 }
 let uiClock = 0;
+/** 很小的负角度不要显示成 -0.0° */
+const degrees = (r: number) => (r / deg).toFixed(1).replace(/^-0\.0$/, '0.0') + '°';
 function updateUI(now: number) {
   if (now - uiClock < 80 || !stats) return;
   uiClock = now;
@@ -402,8 +404,8 @@ function updateUI(now: number) {
     text('g-' + k, v.toFixed(1) + ' t');
     $('b-' + k).style.width = Math.min(100, (v / (TANK.mass / 2000)) * 100).toFixed(1) + '%';
   }
-  text('g-pitch', (stats.pitch / deg).toFixed(1) + '°');
-  text('g-roll', (stats.roll / deg).toFixed(1) + '°');
+  text('g-pitch', degrees(stats.pitch));
+  text('g-roll', degrees(stats.roll));
   text('g-height', Math.min(CAR.height, Math.min(...stats.height)).toFixed(2) + ' m');
   text('g-energy', Math.round(stats.energy / 1000) + ' kJ');
 
