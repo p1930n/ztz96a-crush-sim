@@ -218,6 +218,7 @@ async function rebuildYard(id: number) {
   post.render(night!.yard.scene, camera, night!.yard.look, 0, night!.yard.beams);
   ready = true;
   playing = false;
+  document.body.classList.remove('laying');
   showCard(false);
 }
 function clearCars() {
@@ -230,6 +231,7 @@ async function rebuild(start: boolean) {
   const id = ++building;
   ready = false;
   $('phase').textContent = '正在搭建车身结构…';
+  document.body.classList.toggle('laying', state.venue === 'yard');
   await new Promise((r) => setTimeout(r, 30));
   if (state.venue === 'yard') return rebuildYard(id);
   template = templateFor(QUALITY.spacing);

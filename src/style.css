@@ -103,6 +103,19 @@ button[aria-pressed='true'] {
   opacity: 0;
   pointer-events: none;
 }
+/* 夜院要现烘贴图、编译着色器，慢的设备得等几秒 */
+.laying::after {
+  content: '正在布置夜院…';
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  background: #000;
+  color: #8d8a80;
+  font-size: 15px;
+  pointer-events: none;
+}
 #night,
 .yard :is(header, #tools, #gauges, #panel, #pad) {
   display: none;
