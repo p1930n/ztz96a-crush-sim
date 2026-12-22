@@ -6,17 +6,106 @@ const MAX_SHARDS = 3600;
 const MAX_PUFFS = 420;
 const MARKS = 2600;
 
+/** 一堆会飞、会落地弹两下的小颗粒：碎玻璃、砖渣。 */
+class Grains {
+  readonly mesh: THREE.InstancedMesh;
+  private p: Float32Array;
+  private v: Float32Array;
+  private r: Float32Array; // 轴 xyz + 角
+  private s: Float32Array;
+  private live: Uint8Array;
+  private n = 0;
+  private moving = false;
+
+  constructor(g: THREE.BufferGeometry, m: THREE.Material, readonly max: number, private thick: number) {
+    this.mesh = new THREE.InstancedMesh(g, m, max);
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = false;
+    this.mesh.receiveShadow = true;
+    this.mesh.count = 0;
+    this.p = new Float32Array(max * 3);
+    this.v = new Float32Array(max * 3);
+    this.r = new Float32Array(max * 4);
+    this.s = new Float32Array(max);
+    this.live = new Uint8Array(max);
+  }
+  reset() {
+    this.n = this.mesh.count = 0;
+    this.live.fill(0);
+  }
+  add(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number) {
+    const i = this.n++ % this.max;
+    this.p.set([x, y, z], 3 * i);
+    this.v.set([vx, vy, vz], 3 * i);
+    const a = new THREE.Vector3().randomDirection();
+    this.r.set([a.x, a.y, a.z, Math.random() * 6], 4 * i);
+    this.s[i] = size;
+    this.live[i] = 1;
+    this.mesh.count = Math.min(this.n, this.max);
+    this.moving = true;
+  }
+  /** 落在地上、处在这个矩形里的颗粒有多少（中心 x z，前向 c s，半长半宽） */
+  under(x: number, z: number, c: number, s: number, l: number, w: number): number {
+    let k = 0;
+    for (let i = 0; i < this.mesh.count; i += 5) {
+      const dx = this.p[3 * i] - x,
+        dz = this.p[3 * i + 2] - z;
+      if (this.p[3 * i + 1] < 0.12 && Math.abs(dx * c - dz * s) < l && Math.abs(dx * s + dz * c) < w) k += 5;
+    }
+    return k;
+  }
+  update(dt: number) {
+    if (!this.moving) return;
+    const m = new THREE.Matrix4(),
+      q = new THREE.Quaternion(),
+      ax = new THREE.Vector3(),
+      o = new THREE.Vector3(),
+      sc = new THREE.Vector3();
+    const { p, v, r } = this;
+    let any = false;
+    for (let i = 0; i < this.mesh.count; i++) {
+      if (!this.live[i]) continue;
+      const k = 3 * i;
+      any = true;
+      v[k + 1] -= 9.81 * dt;
+      for (let c = 0; c < 3; c++) p[k + c] += v[k + c] * dt;
+      const h = this.s[i] * this.thick;
+      if (p[k + 1] < h) {
+        p[k + 1] = h;
+        if (Math.abs(v[k + 1]) < 0.5) {
+          this.live[i] = 0;
+          r.set([0, 1, 0, r[4 * i + 3]], 4 * i);
+        } else {
+          v[k + 1] *= -0.28 - Math.random() * 0.15;
+          v[k] *= 0.6;
+          v[k + 2] *= 0.6;
+        }
+      } else r[4 * i + 3] += dt * 14;
+      q.setFromAxisAngle(ax.set(r[4 * i], r[4 * i + 1], r[4 * i + 2]), r[4 * i + 3]);
+      m.compose(o.set(p[k], p[k + 1], p[k + 2]), q, sc.setScalar(this.s[i]));
+      this.mesh.setMatrixAt(i, m);
+    }
+    this.moving = any;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
 export class Effects {
   readonly group = new THREE.Group();
-
-  private shards: THREE.InstancedMesh;
-  private sp = new Float32Array(MAX_SHARDS * 3);
-  private sv = new Float32Array(MAX_SHARDS * 3);
-  private sr = new Float32Array(MAX_SHARDS * 4); // 轴 xyz + 角
-  private ss = new Float32Array(MAX_SHARDS);
-  private live = new Uint8Array(MAX_SHARDS);
-  private nShard = 0;
-  private moving = false;
+  readonly glass = new Grains(
+    new THREE.BoxGeometry(1, 0.62, 0.8),
+    new THREE.MeshPhysicalMaterial({ color: 0xbfd6cf, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.72, envMapIntensity: 2.2, clearcoat: 1 }),
+    MAX_SHARDS,
+    0.31,
+  );
+  readonly brick = new Grains(new THREE.DodecahedronGeometry(0.6, 0), new THREE.MeshStandardMaterial({ color: 0x5a2c1e, roughness: 0.95, flatShading: true }), 900, 0.35);
+  /** 粒子受光：环境亮度，加上几盏灯的位置、方向、颜色 */
+  readonly light = {
+    uAmb: { value: 1 },
+    uLP: { value: [0, 1, 2].map(() => new THREE.Vector3()) },
+    uLD: { value: [0, 1, 2].map(() => new THREE.Vector3(1, 0, 0)) },
+    uLC: { value: [0, 1, 2].map(() => new THREE.Color(0, 0, 0)) },
+  };
 
   private puffs: THREE.Points;
   private pPos = new Float32Array(MAX_PUFFS * 3);
@@ -33,17 +122,7 @@ export class Effects {
   private leaks: { mesh: THREE.Mesh; amount: { value: number }; on: boolean }[] = [];
 
   constructor() {
-    const g = new THREE.BoxGeometry(1, 0.62, 0.8);
-    this.shards = new THREE.InstancedMesh(
-      g,
-      new THREE.MeshPhysicalMaterial({ color: 0xbfd6cf, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.72, envMapIntensity: 2.2, clearcoat: 1 }),
-      MAX_SHARDS,
-    );
-    this.shards.frustumCulled = false;
-    this.shards.castShadow = false;
-    this.shards.receiveShadow = true;
-    this.shards.count = 0;
-    this.group.add(this.shards);
+    this.group.add(this.glass.mesh, this.brick.mesh);
 
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.BufferAttribute(this.pPos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -55,21 +134,23 @@ export class Effects {
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
-        uniforms: { uH: { value: 800 }, uSun: { value: SUN } },
-        vertexShader: `attribute vec4 life; uniform float uH; varying vec4 vL; varying float vSeed;
-void main(){ vL = life; vSeed = fract(position.x * 3.17 + life.y * 7.3 + life.z * 13.7); float t = life.x / life.y;
+        uniforms: { uH: { value: 800 }, uSun: { value: SUN }, ...this.light },
+        vertexShader: `attribute vec4 life; uniform float uH, uAmb; uniform vec3 uLP[3], uLD[3], uLC[3]; varying vec4 vL; varying float vSeed; varying vec3 vI;
+void main(){ vL = life; vI = vec3(uAmb);
+  for (int i = 0; i < 3; i++) { vec3 r = position - uLP[i]; float d = length(r); vI += uLC[i] * smoothstep(0.90, 0.97, dot(r / d, uLD[i])) / (1.0 + 0.16 * d * d); } vSeed = fract(position.x * 3.17 + life.y * 7.3 + life.z * 13.7); float t = life.x / life.y;
   vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p;
   float s = life.z * (1.0 + 3.2 * sqrt(clamp(t, 0.0, 1.0)));
   gl_PointSize = t < 1.0 ? min(700.0, s * uH * projectionMatrix[1][1] / max(0.4, -p.z)) : 0.0; if (t >= 1.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }`,
-        fragmentShader: `varying vec4 vL; varying float vSeed;
+        fragmentShader: `varying vec4 vL; varying float vSeed; varying vec3 vI;
 float h(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
 float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
 void main(){ vec2 q = gl_PointCoord * 2.0 - 1.0; float r = length(q); if (r > 1.0) discard;
   float t = vL.x / vL.y; float k = n(q * 2.2 + vSeed * 40.0) * 0.6 + n(q * 5.0 + vSeed * 90.0) * 0.4;
   float a = smoothstep(1.0, 0.15, r + (k - 0.5) * 0.7) * (1.0 - t) * smoothstep(0.0, 0.08, t);
   vec3 dust = vec3(0.56, 0.47, 0.36), smoke = vec3(0.10, 0.10, 0.11);
-  vec3 c = mix(dust, smoke, step(0.5, vL.w)) * (0.78 + 0.35 * k + 0.18 * -q.y);
-  gl_FragColor = vec4(c, a * mix(0.23, 0.30, step(0.5, vL.w)));
+  vec3 c = vL.w > 1.5 ? vec3(0.50, 0.36, 0.29) : mix(dust, smoke, step(0.5, vL.w));
+  c *= (0.78 + 0.35 * k + 0.18 * -q.y) * vI;
+  gl_FragColor = vec4(c, a * (vL.w > 1.5 ? 0.34 : mix(0.23, 0.30, step(0.5, vL.w))));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`,
@@ -120,9 +201,8 @@ void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不�
   }
 
   reset() {
-    this.nShard = 0;
-    this.shards.count = 0;
-    this.live.fill(0);
+    this.glass.reset();
+    this.brick.reset();
     for (let i = 0; i < MAX_PUFFS; i++) this.pLife[4 * i] = 9;
     (this.marks.geometry.getAttribute('position').array as Float32Array).fill(0);
     this.marks.geometry.getAttribute('position').needsUpdate = true;
@@ -137,9 +217,7 @@ void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不�
 
   /** 钢化玻璃炸成颗粒。pos 是整块玻璃的节点，tris 是节点间的三角形。 */
   shatter(pos: number[], tris: [number, number, number][], push: THREE.Vector3, amount: number) {
-    const n = Math.min(amount, MAX_SHARDS);
-    for (let k = 0; k < n; k++) {
-      const i = this.nShard++ % MAX_SHARDS;
+    for (let k = 0; k < amount; k++) {
       const t = tris[Math.floor(Math.random() * tris.length)];
       let a = Math.random(),
         b = Math.random();
@@ -147,25 +225,24 @@ void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不�
         a = 1 - a;
         b = 1 - b;
       }
-      for (let c = 0; c < 3; c++) {
-        const p = pos[3 * t[0] + c] * (1 - a - b) + pos[3 * t[1] + c] * a + pos[3 * t[2] + c] * b;
-        this.sp[3 * i + c] = p;
-        this.sv[3 * i + c] = push.getComponent(c) * (0.2 + Math.random()) + (Math.random() - 0.5) * 1.3;
-      }
-      const v = new THREE.Vector3().randomDirection();
-      this.sr.set([v.x, v.y, v.z, Math.random() * 6], 4 * i);
-      this.ss[i] = 0.006 + Math.random() ** 2 * 0.012;
-      this.live[i] = 1;
+      const p = [0, 1, 2].map((c) => pos[3 * t[0] + c] * (1 - a - b) + pos[3 * t[1] + c] * a + pos[3 * t[2] + c] * b);
+      const v = [0, 1, 2].map((c) => push.getComponent(c) * (0.2 + Math.random()) + (Math.random() - 0.5) * 1.3);
+      this.glass.add(p[0], p[1], p[2], v[0], v[1], v[2], 0.006 + Math.random() ** 2 * 0.012);
     }
-    this.shards.count = Math.min(this.nShard, MAX_SHARDS);
-    this.moving = true;
   }
 
-  puff(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, life: number, smoke = false) {
+  /** 灰缝崩开：掉砖渣，冒砖灰 */
+  crumble(x: number, y: number, z: number, n: number, push: number) {
+    for (let k = 0; k < Math.min(14, 2 + n); k++)
+      this.brick.add(x + (Math.random() - 0.5) * 0.3, y + (Math.random() - 0.5) * 0.3, z + (Math.random() - 0.5) * 0.5, push * Math.random() + (Math.random() - 0.5) * 1.2, Math.random() * 1.2, (Math.random() - 0.5) * 1.6, 0.012 + Math.random() ** 3 * 0.06);
+    for (let k = 0; k < Math.min(6, 1 + n / 2); k++) this.puff(x, y, z, (Math.random() - 0.5) * 1.4 + push * 0.4, 0.2 + Math.random() * 0.5, (Math.random() - 0.5) * 1.4, 0.45 + Math.random() * 0.6, 4 + Math.random() * 6, 2);
+  }
+
+  puff(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, life: number, kind: 0 | 1 | 2 = 0) {
     const i = this.nPuff++ % MAX_PUFFS;
     this.pPos.set([x, y, z], 3 * i);
     this.pVel.set([vx, vy, vz], 3 * i);
-    this.pLife.set([0, life, size, smoke ? 1 : 0], 4 * i);
+    this.pLife.set([0, life, size, kind], 4 * i);
   }
 
   /** 履带离开地面处留一段印子 */
@@ -255,38 +332,8 @@ void main(){ float r = length(u) + (n(u * 2.6 + uSeed) - 0.5) * 0.55 + (n(u * 8.
     for (const l of this.leaks) l.amount.value += (0.62 - l.amount.value) * (1 - Math.exp(-dt * 0.22));
     if (dt <= 0) return;
 
-    if (this.moving) {
-      const m = new THREE.Matrix4(),
-        q = new THREE.Quaternion(),
-        ax = new THREE.Vector3(),
-        p = new THREE.Vector3(),
-        s = new THREE.Vector3();
-      let any = false;
-      for (let i = 0; i < this.shards.count; i++) {
-        if (!this.live[i]) continue;
-        const k = 3 * i;
-        any = true;
-        this.sv[k + 1] -= 9.81 * dt;
-        for (let c = 0; c < 3; c++) this.sp[k + c] += this.sv[k + c] * dt;
-        const h = this.ss[i] * 0.31;
-        if (this.sp[k + 1] < h) {
-          this.sp[k + 1] = h;
-          if (Math.abs(this.sv[k + 1]) < 0.5) {
-            this.live[i] = 0;
-            this.sr.set([0, 1, 0, this.sr[4 * i + 3]], 4 * i);
-          } else {
-            this.sv[k + 1] *= -0.28 - Math.random() * 0.15;
-            this.sv[k] *= 0.6;
-            this.sv[k + 2] *= 0.6;
-          }
-        } else this.sr[4 * i + 3] += dt * 14;
-        q.setFromAxisAngle(ax.set(this.sr[4 * i], this.sr[4 * i + 1], this.sr[4 * i + 2]), this.sr[4 * i + 3]);
-        m.compose(p.set(this.sp[k], this.sp[k + 1], this.sp[k + 2]), q, s.setScalar(this.ss[i]));
-        this.shards.setMatrixAt(i, m);
-      }
-      this.moving = any;
-      this.shards.instanceMatrix.needsUpdate = true;
-    }
+    this.glass.update(dt);
+    this.brick.update(dt);
 
     const drag = Math.exp(-dt * 1.7);
     for (let i = 0; i < MAX_PUFFS; i++) {

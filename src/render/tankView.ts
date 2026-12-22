@@ -17,6 +17,11 @@ const DECK = 1.4;
 const TURRET_X = 0.12;
 const GUN_Y = 1.77;
 const MUZZLE = 6.95;
+/** 炮塔转轴的 x，炮管耳轴的 x */
+const RING_X = TURRET_X - 0.1;
+const TRUNNION = TURRET_X + 1.05;
+/** 大灯位置（车体坐标），z 取正负两个 */
+export const HEADLAMP = { x: 2.84, y: 1.27, z: 0.86 };
 
 /** 三色迷彩 + 下部积尘，直接在着色器里按车体坐标生成。 */
 function camoMaterial(): THREE.MeshStandardMaterial {
@@ -116,7 +121,7 @@ function hullParts() {
   }
   // 大灯与护栏
   camo.push(...both((s) => at(rodX(0.085, 0.07, 0.12, 20), 2.72, 1.27, s * 0.86)));
-  optic.push(...both((s) => at(rodX(0.074, 0.074, 0.01, 20), 2.785, 1.27, s * 0.86)));
+  const lamps = both((s) => at(rodX(0.074, 0.074, 0.01, 20), 2.785, 1.27, s * 0.86));
   dark.push(
     ...both((s) =>
       [-0.12, 0, 0.12].flatMap((o) => [
@@ -169,7 +174,7 @@ function hullParts() {
     rubber.push(at(box(0.3, 0.012, 0.6, 0.003), 3.33, 0.68, s * 1.39, 0, 0, -1.35));
     rubber.push(at(box(0.34, 0.012, 0.6, 0.003), -3.16, 0.93, s * 1.39, 0, 0, 1.45));
   }
-  return { camo, dark, rubber, optic };
+  return { camo, dark, rubber, optic, lamps };
 }
 
 function plainTorus(r: number, t: number): G {
@@ -180,6 +185,7 @@ function turretParts() {
   const camo: G[] = [];
   const dark: G[] = [];
   const optic: G[] = [];
+  const gun = { camo: [] as G[], dark: [] as G[], optic: [] as G[] };
   const X = TURRET_X;
   const sym = (half: XY[]): XY[] => [...half, ...[...half].reverse().map(([x, z]) => [x, -z] as XY)];
   // 主体：前窄后宽再收尾
@@ -231,8 +237,8 @@ function turretParts() {
   }
 
   // 炮盾
-  camo.push(at(box(0.34, 0.44, 0.58, 0.05), X + 1.2, GUN_Y, 0));
-  camo.push(at(rodX(0.16, 0.21, 0.36, 28), X + 1.52, GUN_Y, 0));
+  gun.camo.push(at(box(0.34, 0.44, 0.58, 0.05), X + 1.2, GUN_Y, 0));
+  gun.camo.push(at(rodX(0.16, 0.21, 0.36, 28), X + 1.52, GUN_Y, 0));
 
   // 尾部储物筐
   const bx0 = X - 1.42,
@@ -283,14 +289,14 @@ function turretParts() {
   const x0 = X + 1.68;
   const tube = (a: number, b: number, r: number) => at(rodX(r, r, b - a, 28), (a + b) / 2, GUN_Y, 0);
   const cone = (a: number, b: number, ra: number, rb: number) => at(rodX(rb, ra, b - a, 28), (a + b) / 2, GUN_Y, 0);
-  camo.push(tube(x0, 3.05, 0.105), tube(3.08, 4.2, 0.1));
-  camo.push(cone(4.2, 4.3, 0.1, 0.152), tube(4.3, 5.02, 0.152), cone(5.02, 5.12, 0.152, 0.094));
-  camo.push(tube(5.12, 6.0, 0.094), tube(6.03, MUZZLE - 0.06, 0.088));
-  for (const x of [3.065, 3.62, 5.5, 6.015, 6.5]) dark.push(at(rodX(0.11, 0.11, 0.045, 28), x, GUN_Y, 0));
-  dark.push(at(rodX(0.084, 0.084, 0.1, 28), MUZZLE - 0.03, GUN_Y, 0));
-  dark.push(at(box(0.07, 0.06, 0.05, 0.008), MUZZLE - 0.12, GUN_Y + 0.11, 0));
-  optic.push(at(rodX(0.0625, 0.0625, 0.004, 24), MUZZLE + 0.0215, GUN_Y, 0));
-  return { camo, dark, optic };
+  gun.camo.push(tube(x0, 3.05, 0.105), tube(3.08, 4.2, 0.1));
+  gun.camo.push(cone(4.2, 4.3, 0.1, 0.152), tube(4.3, 5.02, 0.152), cone(5.02, 5.12, 0.152, 0.094));
+  gun.camo.push(tube(5.12, 6.0, 0.094), tube(6.03, MUZZLE - 0.06, 0.088));
+  for (const x of [3.065, 3.62, 5.5, 6.015, 6.5]) gun.dark.push(at(rodX(0.11, 0.11, 0.045, 28), x, GUN_Y, 0));
+  gun.dark.push(at(rodX(0.084, 0.084, 0.1, 28), MUZZLE - 0.03, GUN_Y, 0));
+  gun.dark.push(at(box(0.07, 0.06, 0.05, 0.008), MUZZLE - 0.12, GUN_Y + 0.11, 0));
+  gun.optic.push(at(rodX(0.0625, 0.0625, 0.004, 24), MUZZLE + 0.0215, GUN_Y, 0));
+  return { camo, dark, optic, gun };
 }
 
 /** 单侧负重轮：双轮盘 + 胶圈，轴沿 z，外侧 +z。 */
@@ -364,6 +370,12 @@ export class TankView {
   private idlers: THREE.InstancedMesh;
   private perSide: number;
   readonly muzzle = new THREE.Vector3(MUZZLE, GUN_Y, 0);
+  private turret = new THREE.Group();
+  private gun = new THREE.Group();
+  /** 炮塔方向（左转为正）和炮管仰角，弧度 */
+  turretYaw = 0;
+  gunPitch = 0;
+  readonly lamp: THREE.MeshStandardMaterial;
   readonly exhaust = new THREE.Vector3(-2.6, 1.32, -1.78);
 
   constructor() {
@@ -372,18 +384,32 @@ export class TankView {
     const rubber = new THREE.MeshStandardMaterial({ color: 0x20201e, roughness: 0.95 });
     const optic = new THREE.MeshPhysicalMaterial({ color: 0x0a1518, roughness: 0.08, metalness: 0.2, clearcoat: 1 });
     const steel = new THREE.MeshStandardMaterial({ color: 0x3b352d, roughness: 0.6, metalness: 0.7, side: THREE.DoubleSide });
-    const add = (g: G, m: THREE.Material) => {
+    this.lamp = new THREE.MeshStandardMaterial({ color: 0x9aa0a0, roughness: 0.15, metalness: 0.3, emissive: 0xffe3b8, emissiveIntensity: 0 });
+    const add = (g: G, m: THREE.Material, to = this.group) => {
       const o = new THREE.Mesh(g, m);
       o.castShadow = o.receiveShadow = true;
       o.frustumCulled = false;
-      this.group.add(o);
+      to.add(o);
+      return o;
     };
     const h = hullParts(),
       t = turretParts();
-    add(merge([...h.camo, ...t.camo]), camo);
-    add(merge([...h.dark, ...t.dark]), dark);
+    add(merge(h.camo), camo);
+    add(merge(h.dark), dark);
     add(merge(h.rubber), rubber);
-    add(merge([...h.optic, ...t.optic]), optic);
+    add(merge(h.optic), optic);
+    add(merge(h.lamps), this.lamp).castShadow = false;
+    for (const [part, to] of [
+      [t, this.turret],
+      [t.gun, this.gun],
+    ] as const) {
+      add(merge(part.camo), camo, to);
+      add(merge(part.dark), dark, to);
+      add(merge(part.optic), optic, to);
+      to.matrixAutoUpdate = false;
+    }
+    this.turret.add(this.gun);
+    this.group.add(this.turret);
 
     const inst = (g: G, m: THREE.Material, n: number) => {
       const o = new THREE.InstancedMesh(g, m, n);
@@ -401,6 +427,7 @@ export class TankView {
     this.idlers = inst(idlerGeo(), disc, 2);
     this.perSide = Math.round(this.loop([0, 0, 0, 0, 0, 0]).total / PITCH);
     this.links = inst(linkGeo(), steel, this.perSide * 2);
+    this.pose();
   }
 
   /** 履带中线的闭合折线（以销轴中心计），从诱导轮顶端开始，经前、底、后，再沿上支回来。 */
@@ -437,6 +464,38 @@ export class TankView {
     const s = [0];
     for (let i = 1; i < px.length; i++) s.push(s[i - 1] + Math.hypot(px[i] - px[i - 1], py[i] - py[i - 1]));
     return { px, py, s, total: s[s.length - 1] };
+  }
+
+  /** 炮塔绕座圈转，炮管绕耳轴俯仰；网格顶点仍用车体坐标，迷彩才不会错位。 */
+  pose() {
+    const about = (o: THREE.Group, x: number, y: number, r: THREE.Matrix4) =>
+      o.matrix.makeTranslation(x, y, 0).multiply(r).multiply(new THREE.Matrix4().makeTranslation(-x, -y, 0));
+    about(this.turret, RING_X, 0, new THREE.Matrix4().makeRotationY(this.turretYaw));
+    about(this.gun, TRUNNION, GUN_Y, new THREE.Matrix4().makeRotationZ(this.gunPitch));
+    this.turret.matrixWorldNeedsUpdate = this.gun.matrixWorldNeedsUpdate = true;
+  }
+
+  /** 让炮口对准世界坐标里的一点（null 则回正抬高）。每秒最多转 rate 弧度，返回还差多少。 */
+  aim(at: THREE.Vector3 | null, dt: number, rate = 0.42, up = 0.22): number {
+    let yaw = 0,
+      pitch = up;
+    if (at) {
+      const l = this.group.worldToLocal(at.clone());
+      yaw = Math.atan2(-l.z, l.x - RING_X);
+      const d = Math.hypot(l.x - RING_X, l.z) - (TRUNNION - RING_X);
+      pitch = Math.max(-0.1, Math.min(0.24, Math.atan2(l.y - GUN_Y, d)));
+    }
+    const near = (a: number, b: number, m: number) => a + Math.max(-m, Math.min(m, b - a));
+    this.turretYaw = near(this.turretYaw, yaw, rate * dt);
+    this.gunPitch = near(this.gunPitch, pitch, rate * 0.35 * dt);
+    this.pose();
+    return Math.abs(yaw - this.turretYaw) + Math.abs(pitch - this.gunPitch);
+  }
+
+  /** 炮口现在的世界坐标 */
+  muzzleAt(out: THREE.Vector3): THREE.Vector3 {
+    this.group.updateMatrixWorld();
+    return out.copy(this.muzzle).applyMatrix4(this.gun.matrixWorld);
   }
 
   update(p: TankPose) {

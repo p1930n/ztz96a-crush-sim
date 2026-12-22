@@ -1,6 +1,7 @@
 /** 把坦克和若干辆车放进同一个世界，按固定子步推进，并收集给画面和声音用的事件。 */
 import { CAR, SUBSTEP } from '../spec';
 import { buildCar, type CarBuild, type Placement } from './car';
+import { BlockContacts, buildWall, type WallBuild, type WallSpec } from './rubble';
 import { PAIR_EVERY, SoftBody, SoftBuilder } from './softbody';
 import { Tank, type DriveInput } from './tank';
 
@@ -9,13 +10,26 @@ export interface SceneConfig {
   tank: Placement;
   /** 车身网格尺寸（米），越小越细 */
   spacing: number;
+  /** 车后面的砖墙；没有就不建 */
+  wall?: WallSpec;
 }
 
 export type SimEvent =
   | { type: 'shatter'; car: number; panel: number; pos: number[] }
   | { type: 'crack'; car: number; panel: number }
   | { type: 'burst'; car: number; wheel: number; pos: [number, number, number] }
-  | { type: 'wake'; car: number };
+  | { type: 'wake'; car: number }
+  /** 灰缝断裂：位置和断了几处 */
+  | { type: 'brick'; pos: [number, number, number]; n: number };
+
+export interface WallState {
+  build: WallBuild;
+  contacts: BlockContacts;
+  awake: boolean;
+  still: number;
+  /** 上一帧还连着的灰缝 */
+  held: Uint8Array;
+}
 
 export interface CarState {
   build: CarBuild;
@@ -30,6 +44,8 @@ export interface CarState {
   /** 节点最多的那个车身簇，用它的姿态代表整车朝向 */
   frame: number;
 }
+
+const BLOCK_REACH = 0.2;
 
 /** 两个水平矩形是否相交（分离轴）。 */
 function overlap(a: Placement, al: number, aw: number, b: Placement, bl: number, bw: number): boolean {
@@ -49,6 +65,7 @@ export class World {
   readonly body: SoftBody;
   readonly cars: CarState[];
   readonly tank: Tank;
+  readonly wall: WallState | null = null;
   readonly events: SimEvent[] = [];
   time = 0;
   private tick = 0;
@@ -68,7 +85,9 @@ export class World {
       contacts: 0,
       frame: 0,
     }));
+    const wall = cfg.wall ? buildWall(b, cfg.wall) : null;
     this.body = new SoftBody(b);
+    if (wall) this.wall = { build: wall, contacts: new BlockContacts(wall), awake: false, still: 0, held: new Uint8Array(wall.range.b1 - wall.range.b0).fill(1) };
     for (const c of this.cars) {
       const { c0, c1 } = c.build.range;
       c.frame = c0;
@@ -103,7 +122,7 @@ export class World {
   }
 
   step(n: number, input: DriveInput) {
-    const { body, tank, cars } = this;
+    const { body, tank, cars, wall } = this;
     for (let s = 0; s < n; s++, this.tick++) {
       if (this.tick % 30 === 0) this.updateSleep();
       const active = cars.filter((c) => c.awake);
@@ -118,6 +137,17 @@ export class World {
         body.solve(r, this.tick);
       }
       if (active.length) body.solvePairs();
+      if (wall?.awake) {
+        const r = wall.build.range;
+        if (this.tick % PAIR_EVERY === 0) wall.contacts.broad(body, active.map((c) => c.build.range));
+        body.predict(r, SUBSTEP);
+        body.solve(r, this.tick);
+        wall.contacts.solve(body);
+        tank.collide(body, r);
+        body.ground(r, 0.7);
+        const v = body.finish(r, SUBSTEP);
+        wall.still = v < 0.02 ? wall.still + 1 : 0;
+      }
       for (const c of active) {
         const r = c.build.range;
         c.contacts = tank.collide(body, r);
@@ -130,11 +160,45 @@ export class World {
       this.time += SUBSTEP;
     }
     for (let i = 0; i < cars.length; i++) if (cars[i].awake) this.checkBreakage(i);
+    if (wall?.awake) this.checkWall(wall);
+  }
+
+  private checkWall(wall: WallState) {
+    const { p, bOn, bA } = this.body;
+    const { b0, b1 } = wall.build.range;
+    let out: SimEvent & { type: 'brick' } = { type: 'brick', pos: [0, 0, 0], n: 0 };
+    for (let i = b0; i < b1; i++) {
+      if (bOn[i] || !wall.held[i - b0]) continue;
+      wall.held[i - b0] = 0;
+      const k = 3 * bA[i];
+      // 离得远的断裂分开报，灰尘才不会都冒在一处
+      if (out.n && Math.hypot(p[k] - out.pos[0], p[k + 1] - out.pos[1], p[k + 2] - out.pos[2]) > 0.5) {
+        this.events.push(out);
+        out = { type: 'brick', pos: [0, 0, 0], n: 0 };
+      }
+      if (!out.n) out.pos = [p[k], p[k + 1], p[k + 2]];
+      out.n++;
+    }
+    if (out.n) this.events.push(out);
   }
 
   private updateSleep() {
     const t = this.tank;
     const tp: Placement = { x: t.x, z: t.z, yaw: t.yaw };
+    const { wall } = this;
+    if (wall?.awake) {
+      if (wall.still > 700) wall.awake = false;
+    } else if (wall) {
+      const { p } = this.body;
+      const face = wall.build.spec.x - 0.03;
+      const moving = Math.abs(t.speed) > 0.02;
+      let hit = moving && Math.abs(t.x - face) < 3.4 + BLOCK_REACH && Math.abs(t.z - wall.build.spec.z) < 6;
+      for (const c of this.cars) if (c.awake && !hit) for (let i = c.build.range.n0; i < c.build.range.n1 && !hit; i += 3) hit = this.body.w[i] > 0 && p[3 * i] > face;
+      if (hit) {
+        wall.awake = true;
+        wall.still = 0;
+      }
+    }
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
       if (c.awake) {

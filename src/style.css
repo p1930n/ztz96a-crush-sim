@@ -83,6 +83,101 @@ button[aria-pressed='true'] {
 #sound {
   margin-left: 6px;
 }
+#venue {
+  position: fixed;
+  top: calc(var(--gap) + env(safe-area-inset-top));
+  left: calc(var(--gap) + 186px + env(safe-area-inset-left));
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--panel);
+  border-radius: 10px;
+  z-index: 3;
+  transition: opacity 0.6s;
+}
+/* 夜院：画面占满，界面只留一条，不动就收起来 */
+#veil {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+}
+#night,
+.yard :is(header, #tools, #gauges, #panel, #pad) {
+  display: none;
+}
+.yard {
+  background: #000;
+}
+.yard #venue {
+  left: calc(var(--gap) + env(safe-area-inset-left));
+}
+.yard #night {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--gap) + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  background: rgb(18 19 20 / 0.72);
+  border-radius: 10px;
+  z-index: 3;
+  transition: opacity 0.6s;
+}
+#night .seg {
+  border: 0;
+  padding: 0;
+}
+#night .seg button {
+  padding: 0 12px;
+}
+.yard:has(#card:not([hidden])) #night {
+  display: none;
+}
+.yard.idle :is(#night, #venue):not(:focus-within, :hover) {
+  opacity: 0;
+}
+.yard.idle #view {
+  cursor: none;
+}
+#card {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(400px, 100vw - 2 * var(--gap));
+  text-align: center;
+  z-index: 2;
+}
+#card h2 {
+  margin: 0 0 14px;
+  font-size: 44px;
+  line-height: 1.1;
+  font-weight: 800;
+}
+#card p {
+  text-wrap: balance;
+  margin: 0 0 6px;
+  color: var(--dim);
+}
+#card .lead {
+  font-size: 17px;
+  color: var(--ink);
+}
+#card .primary {
+  margin-top: 22px;
+  padding: 0 44px;
+  background: var(--ink);
+  color: #17181a;
+}
+#card.end p {
+  display: none;
+}
+[hidden] {
+  display: none !important;
+}
 #gauges,
 #panel {
   position: fixed;
@@ -265,8 +360,21 @@ input[type='range'] {
   h1 {
     font-size: 19px;
   }
-  #tools {
+  #venue {
+    left: calc(var(--gap) + env(safe-area-inset-left));
     top: calc(var(--gap) + 52px + env(safe-area-inset-top));
+  }
+  .yard #venue {
+    top: calc(var(--gap) + env(safe-area-inset-top));
+  }
+  .yard #night {
+    width: max-content;
+    max-width: calc(100vw - 2 * var(--gap));
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  #tools {
+    top: calc(var(--gap) + 108px + env(safe-area-inset-top));
     left: calc(var(--gap) + env(safe-area-inset-left));
     right: auto;
     flex-direction: column;

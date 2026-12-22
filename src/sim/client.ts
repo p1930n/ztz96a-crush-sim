@@ -51,15 +51,15 @@ export class SimClient {
     });
   }
 
-  /** 每个显示帧调用一次。dt 是要推进的仿真时间。返回最新算好的一帧（可能为空）。 */
-  tick(dt: number, input: DriveInput): Frame | null {
+  /** 每个显示帧调用一次。dt 是要推进的仿真时间，steps 是一次最多算几个子步。返回最新算好的一帧（可能为空）。 */
+  tick(dt: number, input: DriveInput, steps = MAX_STEPS): Frame | null {
     this.debt += dt;
-    const max = MAX_STEPS * SUBSTEP;
+    const max = steps * SUBSTEP;
     if (this.debt > 2 * max) {
       this.rate += (0.5 - this.rate) * 0.05;
       this.debt = max;
     } else this.rate += (1 - this.rate) * 0.05;
-    const n = Math.min(MAX_STEPS, Math.floor(this.debt / SUBSTEP));
+    const n = Math.min(steps, Math.floor(this.debt / SUBSTEP));
     if (this.core) {
       if (n === 0) return null;
       this.debt -= n * SUBSTEP;

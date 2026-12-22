@@ -62,6 +62,7 @@ export class SimCore {
       out[32 + k] = tank.load[k];
     }
     const dirty = cars.map((c) => c.awake || this.first);
+    const was = this.first;
     this.first = false;
     cars.forEach((c, i) => {
       if (!dirty[i]) return;
@@ -74,6 +75,16 @@ export class SimCore {
         out[o + 4] = body.dirt[k];
       }
     });
+    // 砖墙的节点排在所有车后面，dirty 也多一项
+    if (w.wall) {
+      const { build } = w.wall;
+      dirty.push(w.wall.awake || was);
+      if (w.wall.awake || was)
+        for (let k = build.range.n0; k < build.n1; k++) {
+          const o = TANK_FLOATS + k * NODE_STRIDE;
+          for (let a = 0; a < 3; a++) out[o + a] = body.p[3 * k + a];
+        }
+    }
     const dt = Math.max(1e-4, n / 900);
     const stats: FrameStats = {
       time: w.time,

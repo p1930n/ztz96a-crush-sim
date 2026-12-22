@@ -7,7 +7,7 @@ import { buildCar, type CarBuild, type PanelBuild, type Tri } from '../sim/car';
 import { SoftBuilder } from '../sim/softbody';
 import { accumulateNormals, BoundMesh, deformable, nodeTexture, Rest, type NodeTextures } from './deform';
 
-type Slot = 'paint' | 'glass' | 'windshield' | 'black' | 'chrome' | 'lamp' | 'tail' | 'plate' | 'amber' | 'tyre' | 'rim' | 'hub' | 'inner' | 'fabric' | 'metal' | 'liner';
+type Slot = 'paint' | 'glass' | 'windshield' | 'black' | 'chrome' | 'lamp' | 'tail' | 'plate' | 'amber' | 'tyre' | 'rim' | 'hub' | 'inner' | 'fabric' | 'metal' | 'liner' | 'mirror';
 
 export interface CarTemplate {
   n: number;
@@ -262,6 +262,27 @@ export function carTemplate(spacing: number, sub: number): CarTemplate {
   for (const s of build.sheets) coarse(m(s.name === 'pillarB' ? 'liner' : 'inner'), rest, s.tris);
   for (const s of build.blocks) coarse(m(s.name === 'seat' || s.name === 'bench' ? 'fabric' : s.name === 'dash' ? 'liner' : 'metal'), rest, s.tris, s.name !== 'radiator');
 
+  // 方向盘、仪表罩绑在仪表台上，后视镜绑在风挡上
+  {
+    const dash = build.blocks.find((s) => s.name === 'dash')!.tris;
+    const near = (tris: Tri[], c: V3) => {
+      const d = (t: Tri) => Math.hypot(...[0, 1, 2].map((k) => (rest.p(t[0])[k] + rest.p(t[1])[k] + rest.p(t[2])[k]) / 3 - c[k]));
+      return [tris.reduce((a, t) => (d(t) < d(a) ? t : a))];
+    };
+    const on = near(dash, [0.52, 0.8, -0.33]);
+    const wheel = (g: THREE.BufferGeometry) => m('liner').attach(rest, on, g.rotateY(Math.PI / 2).rotateZ(-0.42).translate(0.36, 0.87, -0.33), 'whole');
+    wheel(new THREE.TorusGeometry(0.186, 0.0155, 12, 56));
+    wheel(new THREE.CylinderGeometry(0.062, 0.075, 0.05, 28).rotateX(Math.PI / 2).translate(0, -0.01, 0));
+    for (const a of [0, Math.PI, -Math.PI / 2]) wheel(new THREE.BoxGeometry(0.14, 0.03, 0.014).translate(0.115, 0, 0).rotateZ(a));
+    m('liner').attach(rest, on, new THREE.CylinderGeometry(0.03, 0.036, 0.26, 16).rotateZ(Math.PI / 2 - 0.42).translate(0.47, 0.82, -0.33), 'whole');
+    const hood = new THREE.SphereGeometry(1, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2).scale(0.12, 0.085, 0.21).translate(0.62, 0.87, -0.33);
+    m('liner').attach(rest, near(dash, [0.6, 0.88, -0.33]), hood, 'whole');
+    const ws = build.panels.find((p) => p.def.name === 'windshield')!;
+    const up = near(ws.tris, [0.3, 1.37, 0]);
+    m('liner').attach(rest, up, new THREE.BoxGeometry(0.035, 0.072, 0.25).rotateY(0.24).translate(0.29, 1.3, 0), 'whole');
+    m('mirror').attach(rest, up, new THREE.PlaneGeometry(0.235, 0.06).rotateY(-Math.PI / 2 + 0.24).translate(0.271, 1.3, 0.0), 'whole');
+  }
+
   const geo = new Map<Slot, THREE.BufferGeometry>();
   for (const [k, v] of slot) geo.set(k, v.geometry());
   return {
@@ -322,6 +343,10 @@ export class CarView {
   private crack = { value: 0 };
   private hidden: [number, number][] = [];
   private paint: THREE.MeshPhysicalMaterial;
+  /** 后视镜里的画面；没有就只是一块暗玻璃 */
+  readonly behind = { value: null as THREE.Texture | null };
+  /** 灯的亮度：左大灯、右大灯、双闪、尾灯 */
+  readonly glow = { value: new THREE.Vector4() };
 
   constructor(
     readonly tpl: CarTemplate,
@@ -343,6 +368,16 @@ export class CarView {
           '#include <lights_physical_fragment>',
           '#include <lights_physical_fragment>\nmaterial.clearcoat *= (1.0 - max(chip, mud)) * (gl_FrontFacing ? 1.0 : 0.0);',
         );
+    };
+    const lit = (front: boolean) => (s: THREE.WebGLProgramParametersWithUniforms) => {
+      s.uniforms.uGlow = this.glow;
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uGlow;').replace(
+        '#include <emissivemap_fragment>',
+        front
+          ? `{ float outer = step(0.588, abs(vRest.z)); float h = vRest.z < 0.0 ? uGlow.x : uGlow.y;
+  totalEmissiveRadiance += mix(vec3(1.0, 0.86, 0.62) * h * step(0.5, vRest.y) * 7.0, vec3(1.0, 0.34, 0.02) * uGlow.z * 4.0, outer); }`
+          : `{ float outer = step(0.56, abs(vRest.z)); totalEmissiveRadiance += mix(vec3(1.0, 0.03, 0.02) * uGlow.w * 1.6, vec3(1.0, 0.30, 0.02) * uGlow.z * 3.0, outer); }`,
+      );
     };
     const mats: Record<Slot, THREE.Material> = {
       paint: std('paint', { color, metalness: 0.45, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.05, side: THREE.DoubleSide }, damaged),
@@ -380,17 +415,32 @@ if (uCrack > 0.0) {
       ),
       black: std('plain', { color: 0x0b0c0d, roughness: 0.55, side: THREE.DoubleSide }),
       chrome: std('plain', { color: 0xc9ced2, metalness: 1, roughness: 0.16, side: THREE.DoubleSide }),
-      lamp: std('plain', { color: 0xa8b2b8, metalness: 0.75, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.02, side: THREE.DoubleSide }),
-      tail: std('plain', { color: 0x7a0a0c, metalness: 0.1, roughness: 0.16, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, emissive: 0x2a0203 }),
+      lamp: std('lamp', { color: 0xa8b2b8, metalness: 0.75, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.02, side: THREE.DoubleSide }, lit(true)),
+      tail: std('tail', { color: 0x7a0a0c, metalness: 0.1, roughness: 0.16, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, emissive: 0x2a0203 }, lit(false)),
       amber: std('plain', { color: 0xc46a10, roughness: 0.25, side: THREE.DoubleSide }),
       plate: std('plain', { color: 0x1c4fa0, roughness: 0.5, side: THREE.DoubleSide }),
       tyre: std('plain', { color: 0x141414, roughness: 0.92, side: THREE.DoubleSide }),
       rim: std('plain', { color: 0xa9adb1, metalness: 0.85, roughness: 0.32, side: THREE.DoubleSide }),
       hub: std('plain', { color: 0x2c2d2e, metalness: 0.6, roughness: 0.6, side: THREE.DoubleSide }),
       inner: std('plain', { color: 0x1b1d1f, roughness: 0.85, metalness: 0.2, side: THREE.DoubleSide }),
+      mirror: std('mirror', { color: 0x08090a, roughness: 0.2 }, (s) => {
+        s.uniforms.tBehind = this.behind;
+        s.fragmentShader = s.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform sampler2D tBehind;')
+          .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += texture2D(tBehind, vec2(1.0 - (vRest.z + 0.1175) / 0.235, (vRest.y - 1.27) / 0.06)).rgb * 0.22;');
+      }),
       liner: std('plain', { color: 0x17181a, roughness: 0.8, side: THREE.DoubleSide }),
       fabric: std('plain', { color: 0x2b2d31, roughness: 0.95, side: THREE.DoubleSide }),
-      metal: std('plain', { color: 0x5d6165, metalness: 0.7, roughness: 0.55, side: THREE.DoubleSide }),
+      metal: std('metal', { color: 0x5d6165, metalness: 0.7, roughness: 0.55, side: THREE.DoubleSide }, (s) => {
+        // 发动机、变速箱：铸铁件的油泥、散热筋和螺栓，不然就是个光板方块
+        s.fragmentShader = s.fragmentShader.replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+{ float rib = smoothstep(0.30, 0.42, abs(fract(vRest.x * 13.0) - 0.5)) * step(0.0, sin(vRest.y * 23.0));
+  float grime = fbm(vRest * 9.0), spot = vnoise(vRest * 60.0);
+  diffuseColor.rgb *= mix(0.55, 0.16, smoothstep(0.35, 0.65, grime)) * (0.55 + 0.45 * rib) * (0.75 + 0.5 * spot); }`,
+        );
+      }),
     };
     this.paint = mats.paint as THREE.MeshPhysicalMaterial;
     const depth = deformable(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }), t, 'depth');

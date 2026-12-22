@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>96A 坦克压车</title>
-    <meta name="claude:search" content="96A 坦克压车：一个可以自己驾驶的 3D 物理仿真页面。坦克按 42.8 吨的重量、独立悬挂和履带摩擦运动，轿车按弹塑性结构被压扁，玻璃会碎、轮胎会爆。可以直接压过，也可以开到车顶上原地旋转，还能换车辆摆放、车速、慢放倍率和视角。" />
+    <meta name="claude:search" content="96A 坦克压车：一个可以自己驾驶的 3D 物理仿真页面。坦克按 42.8 吨的重量、独立悬挂和履带摩擦运动，轿车按弹塑性结构被压扁，玻璃会碎、轮胎会爆。可以直接压过，也可以开到车顶上原地旋转，还能换车辆摆放、车速、慢放倍率和视角。第二个场景“夜院”从车里往外看：夜里，坦克把顶着砖墙的车慢慢压扁，砖墙也会真的塌下来。" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -14,6 +14,11 @@
       <h1>96A 坦克压车</h1>
       <p id="phase" aria-live="polite">正在搭建车身结构…</p>
     </header>
+
+    <nav id="venue" aria-label="场景">
+      <button data-venue="range" aria-pressed="true">试验场</button>
+      <button data-venue="yard" aria-pressed="false">夜院</button>
+    </nav>
 
     <nav id="tools" aria-label="视角与声音">
       <button data-cam="side" aria-pressed="true">侧面</button>
@@ -94,6 +99,25 @@
       <button data-k="KeyS" aria-label="后退">▼</button>
       <button data-k="KeyD" aria-label="右转">▶</button>
     </div>
+
+    <div id="veil" aria-hidden="true"></div>
+
+    <nav id="night" aria-label="夜院">
+      <div class="seg">
+        <button data-view="auto" aria-pressed="true">自动</button>
+        <button data-view="near" aria-pressed="false">车旁</button>
+      </div>
+      <button id="n-skip" hidden>跳过等待</button>
+      <button id="n-again">重来</button>
+      <button id="n-sound" aria-pressed="false">声音 关</button>
+    </nav>
+
+    <section id="card" aria-label="夜院" hidden>
+      <h2>夜院</h2>
+      <p class="lead">从车里往外看。车尾顶着砖墙，前面只有一条路。</p>
+      <p>把灯关掉，戴上耳机。不用操作，拖动画面可以转头。</p>
+      <button id="play" class="primary">开始</button>
+    </section>
 
     <p id="fatal" hidden></p>
     <script type="module" src="/src/main.ts"></script>

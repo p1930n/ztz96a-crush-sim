@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Sound } from './audio';
+import { Sound, type SoundFrame } from './audio';
+import { Night, YARD_BOX, type View } from './night';
+import { yardConfig } from './story';
 import { carTemplate, CarView, type CarTemplate } from './render/carView';
 import { Effects } from './render/effects';
 import { Stage } from './render/stage';
@@ -18,6 +20,8 @@ const canvas = $<HTMLCanvasElement>('view');
 const coarse = matchMedia('(pointer: coarse)').matches;
 /** 手机上用粗一点的车身网格 */
 const QUALITY = coarse ? { spacing: 0.105, sub: 2, shadow: 2048, dpr: 1.6 } : { spacing: 0.085, sub: 3, shadow: 4096, dpr: 2 };
+/** 夜院多算一堵墙，车身网格统一用粗一档的 */
+const YARD_SPACING = 0.105;
 
 type SceneName = 'cross' | 'along' | 'oblique' | 'row';
 const deg = Math.PI / 180;
@@ -42,7 +46,9 @@ const PAINTS: [string, number][] = [
   ['墨绿', 0x18352b],
 ];
 
+type Venue = 'range' | 'yard';
 const state = {
+  venue: 'range' as Venue,
   scene: 'cross' as SceneName,
   slow: 1,
   limit: 10,
@@ -80,7 +86,10 @@ const fx = new Effects();
 stage.scene.add(tank.group, fx.group);
 const sound = new Sound();
 const sim = new SimClient();
+let night: Night | null = null;
+const inYard = () => state.venue === 'yard' && !!night;
 
+const templates = new Map<number, CarTemplate>();
 let template: CarTemplate;
 let cars: CarView[] = [];
 let places: Placement[] = [];
@@ -159,21 +168,69 @@ function moveCamera(dt: number) {
 
 // ---- 场景 -------------------------------------------------------------
 let building = 0;
+function templateFor(spacing: number): CarTemplate {
+  let t = templates.get(spacing);
+  if (!t) templates.set(spacing, (t = carTemplate(spacing, QUALITY.sub)));
+  return t;
+}
+/** 换场地：坦克和粒子搬过去，曝光跟着换 */
+function moveTo(v: Venue) {
+  const scene = v === 'yard' ? (night ??= new Night(renderer, QUALITY.shadow, coarse)).yard.scene : stage.scene;
+  scene.add(tank.group, fx.group);
+  renderer.toneMappingExposure = v === 'yard' ? night!.yard.exposure : 0.82;
+  if (v === 'range') {
+    night?.yard.rig.removeFromParent();
+    tank.lamp.emissiveIntensity = 0;
+    tank.turretYaw = tank.gunPitch = 0;
+    tank.pose();
+    fx.light.uAmb.value = 1;
+    for (const c of fx.light.uLC.value) c.setScalar(0);
+  }
+  document.body.classList.toggle('yard', v === 'yard');
+}
+async function rebuildYard(id: number) {
+  moveTo('yard');
+  template = templateFor(YARD_SPACING);
+  places = yardConfig(YARD_SPACING).cars;
+  const first = await sim.init(yardConfig(YARD_SPACING));
+  if (id !== building) return;
+  clearCars();
+  cars = [new CarView(template, 0x10161d)];
+  night!.yard.scene.add(cars[0].group);
+  fx.reset();
+  travel[0] = travel[1] = 0;
+  lastTime = 0;
+  night!.reset(template, tank, fx);
+  setView('auto');
+  apply(first, 0);
+  night!.update(0, camera, cars[0], tank, fx);
+  // 着色器先编译好，开演时才不卡
+  renderer.compile(night!.yard.scene, camera);
+  renderer.render(night!.yard.scene, camera);
+  ready = true;
+  playing = false;
+  showCard(false);
+}
+function clearCars() {
+  for (const c of cars) {
+    c.group.removeFromParent();
+    c.dispose();
+  }
+}
 async function rebuild(start: boolean) {
   const id = ++building;
   ready = false;
   $('phase').textContent = '正在搭建车身结构…';
   await new Promise((r) => setTimeout(r, 30));
-  template ??= carTemplate(QUALITY.spacing, QUALITY.sub);
+  if (state.venue === 'yard') return rebuildYard(id);
+  template = templateFor(QUALITY.spacing);
   places = placements(state.scene, state.offset);
   const lead = state.scene === 'row' ? 8.6 : state.scene === 'cross' ? 6.4 : 7.4;
   const cfg: SceneConfig = { cars: places, tank: { x: -lead, z: 0, yaw: 0 }, spacing: QUALITY.spacing };
   const first = await sim.init(cfg);
   if (id !== building) return;
-  for (const c of cars) {
-    stage.scene.remove(c.group);
-    c.dispose();
-  }
+  moveTo('range');
+  clearCars();
   cars = places.map((_, i) => new CarView(template, PAINTS[(state.paint + i) % PAINTS.length][1]));
   for (const c of cars) stage.scene.add(c.group);
   fx.reset();
@@ -200,6 +257,10 @@ function apply(f: Frame, slow: number) {
     travel: [a[7], a[8]],
   });
   tankPos.set(a[0], a[1], a[2]);
+  if (inYard()) {
+    night!.tankPos.copy(tankPos);
+    tank.muzzleAt(night!.muzzle);
+  }
   const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(tank.group.quaternion);
   tankYaw = Math.atan2(-fwd.z, fwd.x);
   cars.forEach((c, i) => {
@@ -223,7 +284,7 @@ function apply(f: Frame, slow: number) {
         fx.puff(e.pos[0], 0.12, e.pos[2], Math.cos(t) * 2.6, 0.4 + Math.random(), Math.sin(t) * 2.6, 0.22, 0.9 + Math.random() * 0.6);
       }
       sound.tyre(slow);
-    }
+    } else if (e.type === 'brick') sound.brick(e.n, slow);
   }
 
   groundSpeed = Math.max(Math.abs(stats.speed), (Math.abs(a[9]) + Math.abs(a[10])) / 2);
@@ -250,29 +311,33 @@ function apply(f: Frame, slow: number) {
       fx.scrub(k, a[0] + fwd.x * wx + right.x * o, a[2] + fwd.z * wx + right.z * o, fwd.x, fwd.z, pivot && a[32 + k] > 4000 && a[16 + k] < 0.12);
     }
   });
+  const ground = (inYard() ? night!.yard : stage).ground;
   cars.forEach((_, i) => {
     const [cx, cz, cyaw] = stats!.center[i];
     // 车越扁、越散，车底的暗影越淡
-    stage.ground.uCars.value[i].set(cx, cz, cyaw, 0.82 * Math.max(0, Math.min(1, (stats!.height[i] - 0.35) / 0.95)));
+    ground.uCars.value[i].set(cx, cz, cyaw, 0.82 * Math.max(0, Math.min(1, (stats!.height[i] - 0.35) / 0.95)));
     if (stats!.height[i] < 1.0 && f.dirty[i]) {
       fx.leak(i, cx + Math.cos(cyaw) * 1.45, cz - Math.sin(cyaw) * 1.45);
     }
   });
-  stage.ground.uTank.value.set(a[0], a[2], fwd.x, -fwd.z);
+  ground.uTank.value.set(a[0], a[2], fwd.x, -fwd.z);
+  if (inYard()) night!.apply(f, a, tank, fx);
 }
 
 function emit(dt: number) {
   if (!stats || dt <= 0) return;
   const v = groundSpeed;
+  // 夜里地是湿的，扬不起多少尘，只有砖灰
+  const dry = inYard() ? 0.25 : 1;
   exhaustDebt += dt * (4 + 16 * stats.engineLoad);
   while (exhaustDebt > 1) {
     exhaustDebt--;
     const p = tank.exhaust.clone().applyMatrix4(tank.group.matrixWorld);
     const side = new THREE.Vector3(-0.2, 0.25, -1).applyQuaternion(tank.group.quaternion);
     const k = 1 + stats.engineLoad * 1.6;
-    fx.puff(p.x, p.y, p.z, side.x * k, side.y * k + 0.4, side.z * k, 0.13 + 0.1 * stats.engineLoad, 1.1 + Math.random(), true);
+    fx.puff(p.x, p.y, p.z, side.x * k, side.y * k + 0.4, side.z * k, 0.13 + 0.1 * stats.engineLoad, 1.1 + Math.random(), 1);
   }
-  dustDebt += dt * Math.min(26, v * 7 + Math.min(1, stats.power / 8e4) * 18);
+  dustDebt += dt * dry * Math.min(26, v * 7 + Math.min(1, stats.power / 8e4) * 18);
   while (dustDebt > 1) {
     dustDebt--;
     const s = Math.random() < 0.5 ? -1 : 1;
@@ -287,6 +352,7 @@ const keys = new Set<string>();
 const DRIVE = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
 
 function drive(): DriveInput {
+  if (inYard()) return playing && stats ? night!.drive(stats, tankPos.x, tankPos.z, tankYaw) : { throttle: 0, steer: 0, brake: true, speedLimit: 1 };
   const speedLimit = state.limit / 3.6;
   const on = (...k: string[]) => k.some((c) => keys.has(c));
   const f = Number(on('KeyW', 'ArrowUp')) - Number(on('KeyS', 'ArrowDown'));
@@ -355,11 +421,6 @@ $('more').onclick = () => {
   const open = $('panel').classList.toggle('open');
   $('more').setAttribute('aria-expanded', String(open));
 };
-$('sound').onclick = async () => {
-  const on = await sound.toggle();
-  $('sound').setAttribute('aria-pressed', String(on));
-  $('sound').textContent = on ? '声音 开' : '声音 关';
-};
 const segment = (id: string, pick: (v: string) => void) => {
   const all = [...$(id).querySelectorAll('button')];
   for (const b of all)
@@ -402,6 +463,10 @@ PAINTS.forEach(([name, c], i) => {
 document.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach((b) => (b.onclick = () => setCamera(b.dataset.cam as Cam)));
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (inYard()) {
+    if (e.code === 'KeyR' && !e.repeat) void rebuild(false).then(play);
+    return;
+  }
   if (DRIVE.includes(e.code) && !(e.target instanceof HTMLInputElement)) {
     e.preventDefault();
     if (e.code === 'Space' && e.target instanceof HTMLButtonElement) e.target.blur();
@@ -426,22 +491,169 @@ function resize() {
     h = innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
-  camera.fov = w < h ? 50 : 36;
+  if (!inYard()) {
+    camera.fov = w < h ? 50 : 36;
+    camera.near = 0.1;
+  }
   // 宽屏时控制面板占着右侧，把画面中心往左让一点
   const side = $('panel').getBoundingClientRect();
-  if (w > h && h > 480 && side.width < w * 0.5) camera.setViewOffset(w, h, side.width * 0.42, 0, w, h);
+  if (!inYard() && w > h && h > 480 && side.width < w * 0.5) camera.setViewOffset(w, h, side.width * 0.42, 0, w, h);
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', () => {
   resize();
-  setCamera(camName, true);
+  if (!inYard()) setCamera(camName, true);
 });
 
 function render(dt: number) {
   fx.update(dt, renderer.domElement.height);
+  if (inYard()) {
+    if (cars[0]) night!.mirror(renderer, cars[0]);
+    return void renderer.render(night!.yard.scene, camera);
+  }
   stage.follow(anchor.x * 0.4 + tankPos.x * 0.6, anchor.z);
   renderer.render(stage.scene, camera);
+}
+
+// ---- 夜院 -------------------------------------------------------------
+let playing = false;
+function setView(v: View) {
+  const n = night!;
+  if (v === 'near' && n.view !== 'near') {
+    // 从车里出来时先站到车旁边；本来就在车外就原地接手
+    if (n.inside) camera.position.set(-3.1, 1.25, 3.1);
+    controls.target.set(0, 0.75, 0.1);
+  }
+  n.view = v;
+  controls.enabled = v === 'near';
+  controls.minDistance = v === 'near' ? 1.2 : 2.2;
+  controls.maxDistance = v === 'near' ? 9 : 45;
+  document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === v)));
+}
+function showCard(end: boolean) {
+  $('card').hidden = false;
+  $('card').classList.toggle('end', end);
+  text('play', end ? '再来一次' : '开始');
+}
+function play() {
+  if (!ready || !inYard()) return;
+  $('card').hidden = true;
+  playing = true;
+  wake();
+}
+/** 看的时候界面自己收起来，动一下才出来 */
+let idleTimer = 0;
+function wake() {
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = window.setTimeout(() => document.body.classList.add('idle'), 2600);
+}
+async function setSound(on: boolean) {
+  await sound.toggle(on);
+  for (const id of ['sound', 'n-sound']) {
+    $(id).setAttribute('aria-pressed', String(on));
+    $(id).textContent = on ? '声音 开' : '声音 关';
+  }
+}
+function visit(v: Venue) {
+  if (v === state.venue) return;
+  state.venue = v;
+  document.querySelectorAll<HTMLButtonElement>('[data-venue]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.venue === v)));
+  history.replaceState(null, '', v === 'yard' ? '#night' : location.pathname);
+  $('card').hidden = true;
+  playing = false;
+  clearTimeout(idleTimer);
+  if (v === 'range') {
+    controls.enabled = true;
+    controls.minDistance = 2.2;
+    controls.maxDistance = 45;
+    document.body.classList.remove('idle', 'yard');
+    $('veil').style.opacity = '0';
+  } else $('veil').style.opacity = '1';
+  void rebuild(false).then(resize);
+}
+document.querySelectorAll<HTMLButtonElement>('[data-venue]').forEach((b) => (b.onclick = () => visit(b.dataset.venue as Venue)));
+document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) => (b.onclick = () => setView(b.dataset.view as View)));
+$('play').onclick = async () => {
+  await setSound(true);
+  if (night?.ended) await rebuild(false);
+  play();
+};
+$('n-again').onclick = () => void rebuild(false).then(play);
+$('n-skip').onclick = () => (night!.hurry = true);
+$('n-sound').onclick = () => void setSound(!sound.enabled);
+$('sound').onclick = () => void setSound(!sound.enabled);
+{
+  let from: [number, number] | null = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!inYard()) return;
+    wake();
+    // 车外的自动镜头里一拖，就换成自己转
+    if (night!.view === 'auto' && !night!.inside) setView('near');
+    else if (night!.inside) from = [e.clientX, e.clientY];
+  }, true);
+  window.addEventListener('pointermove', (e) => {
+    if (!inYard()) return;
+    if (e.pointerType === 'mouse') wake();
+    if (!from) return;
+    night!.drag(e.clientX - from[0], e.clientY - from[1], true);
+    from = [e.clientX, e.clientY];
+  });
+  const up = () => {
+    if (from) night!.drag(0, 0, false);
+    from = null;
+  };
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+}
+
+let felt = 0;
+/** 第二场的一帧：dt 是真实时间 */
+function nightFrame(dt: number) {
+  const n = night!;
+  if (n.view === 'near') {
+    controls.update();
+    YARD_BOX.clampPoint(camera.position, camera.position);
+    camera.lookAt(controls.target);
+  }
+  // 重击：低频一声，手机跟着震一下
+  if (n.thump > 0.35 && performance.now() - felt > 260) {
+    felt = performance.now();
+    sound.boom(n.thump);
+    if (sound.enabled) navigator.vibrate?.(Math.round(40 + 160 * n.thump));
+  }
+  n.update(dt, camera, cars[0], tank, fx);
+  if (n.hurry && !n.waiting) n.hurry = false;
+  $('veil').style.opacity = playing ? n.veil.toFixed(3) : n.ended ? '1' : '0.35';
+  $('n-skip').hidden = !playing || !n.waiting || n.hurry;
+  if (playing && n.ended && n.veil > 0.99) {
+    playing = false;
+    showCard(true);
+  }
+}
+function rangeSound(f: Frame): SoundFrame {
+  const s = f.stats;
+  const a = new Float32Array(f.buffer);
+  const q = tank.group.quaternion;
+  const [cx, cz] = s.center[0];
+  return {
+    ears: { pos: camera.position, right: new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), shut: 0 },
+    tank: tankPos,
+    fwd: new THREE.Vector3(1, 0, 0).applyQuaternion(q),
+    side: new THREE.Vector3(0, 0, 1).applyQuaternion(q),
+    belts: [a[9], a[10]],
+    load: s.engineLoad,
+    rev: Math.min(1, groundSpeed * 0.1 + s.engineLoad * 0.6),
+    power: s.power * state.slow,
+    broken: s.broken,
+    car: new THREE.Vector3(cx, 0.8, cz),
+    grit: 0,
+    horn: 0,
+    volt: 1,
+    slow: state.slow,
+    echo: 0.06,
+  };
 }
 
 let last = performance.now();
@@ -449,26 +661,36 @@ function frame(now: number) {
   requestAnimationFrame(frame);
   const real = Math.min(0.1, (now - last) / 1000);
   last = now;
-  const dt = real * state.slow;
-  if (ready) {
-    const f = sim.tick(dt, drive());
+  const yard = inYard();
+  const slow = yard ? 1 : state.slow;
+  const dt = real * slow;
+  if (ready && (!yard || playing)) {
+    const fast = yard && night!.hurry && night!.veil > 0.99;
+    const f = sim.tick(fast ? 0.15 : dt, drive(), fast ? 135 : undefined);
     if (f) {
-      apply(f, state.slow);
-      sound.update(groundSpeed, f.stats.engineLoad, f.stats.power * state.slow, f.stats.broken, state.slow);
+      apply(f, slow);
+      const ears = { pos: camera.position, right: new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), shut: 0 };
+      if (!fast) sound.update(yard ? night!.sound(f.stats, ears, fx, slow) : rangeSound(f), real);
       sim.recycle(f);
     }
     emit(dt * Math.min(1, sim.rate));
   }
-  moveCamera(real);
-  render(ready ? dt : 0);
-  updateUI(now);
+  if (yard) {
+    if (ready) nightFrame(real);
+  } else {
+    moveCamera(real);
+    updateUI(now);
+  }
+  // 黑屏快进的时候不画，省下来的时间全给仿真
+  if (!(yard && night!.hurry && night!.veil > 0.99)) render(ready ? dt : 0);
 }
 
 resize();
 setCamera('side', true);
 if (import.meta.env.DEV) {
   // 供 scripts/shot.mjs 逐帧驱动截图
-  Object.assign(window, { __app: { state, rebuild, camera, controls, renderer, stage, fx, tank, sim, apply, emit, render, drive, setCamera, get cars() { return cars; }, updateUI, isReady: () => ready } });
+  Object.assign(window, { __app: { state, sound, rebuild, camera, controls, renderer, stage, fx, tank, sim, apply, emit, render, drive, setCamera, get cars() { return cars; }, get night() { return night; }, visit, play, setView, nightFrame, updateUI, isReady: () => ready } });
 }
 if (!(import.meta.env.DEV && location.hash === '#shot')) requestAnimationFrame(frame);
-void rebuild(location.hash !== '#shot');
+if (location.hash === '#night') visit('yard');
+else void rebuild(location.hash !== '#shot');
