@@ -7,10 +7,11 @@ import { Stage } from './render/stage';
 import { TankView } from './render/tankView';
 import { SimClient } from './sim/client';
 import { TANK_FLOATS, NODE_STRIDE, type Frame, type FrameStats } from './sim/protocol';
+import { Autopilot, type Plan } from './sim/autopilot';
 import type { DriveInput } from './sim/tank';
 import type { SceneConfig } from './sim/world';
 import type { Placement } from './sim/car';
-import { CAR, G, TANK } from './spec';
+import { CAR, G, TANK, WHEEL_X } from './spec';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('view');
@@ -47,8 +48,8 @@ const state = {
   limit: 10,
   offset: 0,
   paint: 0,
-  /** 自动驾驶方向：1 前进，-1 倒车，0 停 */
-  auto: 0 as -1 | 0 | 1,
+  plan: 'pass' as Plan,
+  auto: null as Autopilot | null,
   manual: false,
 };
 
@@ -88,6 +89,10 @@ let ready = false;
 const tankPos = new THREE.Vector3();
 let tankYaw = 0;
 const travel: [number, number] = [0, 0];
+/** 履带相对车体跑得多快；原地转向时车速接近零，扬尘和声音得看它 */
+let groundSpeed = 0;
+let lastYaw = 0,
+  lastTime = 0;
 let exhaustDebt = 0,
   dustDebt = 0;
 
@@ -174,12 +179,13 @@ async function rebuild(start: boolean) {
   fx.reset();
   for (let i = 0; i < 3; i++) {
     const p = places[i];
-    stage.ground.uCars.value[i].set(p?.x ?? 0, p?.z ?? 0, p?.yaw ?? 0, p ? 1 : -1);
+    stage.ground.uCars.value[i].set(p?.x ?? 0, p?.z ?? 0, p?.yaw ?? 0, p ? 0.82 : -1);
   }
   travel[0] = travel[1] = 0;
+  lastTime = 0;
   apply(first, 0);
   setCamera(camName, true);
-  state.auto = start ? 1 : 0;
+  state.auto = start ? new Autopilot(1, state.plan) : null;
   state.manual = false;
   ready = true;
 }
@@ -220,7 +226,14 @@ function apply(f: Frame, slow: number) {
     }
   }
 
+  groundSpeed = Math.max(Math.abs(stats.speed), (Math.abs(a[9]) + Math.abs(a[10])) / 2);
+
   // 履带印与扬尘
+  const dt = stats.time - lastTime;
+  const turn = tankYaw - lastYaw - Math.round((tankYaw - lastYaw) / (2 * Math.PI)) * 2 * Math.PI;
+  const pivot = dt > 0 && Math.abs(turn / dt) * 1.6 > Math.abs(stats.speed);
+  lastTime = stats.time;
+  lastYaw = tankYaw;
   const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
   for (let s = 0; s < 2; s++) {
     const o = s ? TANK.trackCenter : -TANK.trackCenter;
@@ -228,20 +241,29 @@ function apply(f: Frame, slow: number) {
     const x = a[0] + fwd.x * back + right.x * o,
       z = a[2] + fwd.z * back + right.z * o;
     const w = 32 + s * 6 + (stats.speed >= 0 ? 5 : 0);
-    fx.mark(s, x, z, fwd.x, fwd.z, a[7 + s], a[w] > 4000 && a[16 + s * 6 + (stats.speed >= 0 ? 5 : 0)] < 0.12);
+    fx.mark(s, x, z, fwd.x, fwd.z, a[7 + s], !pivot && a[w] > 4000 && a[16 + s * 6 + (stats.speed >= 0 ? 5 : 0)] < 0.12);
   }
-  cars.forEach((_, i) => {
-    if (stats!.height[i] < 1.0 && f.dirty[i]) {
-      const p = places[i];
-      fx.leak(i, p.x + Math.cos(p.yaw) * 1.45, p.z - Math.sin(p.yaw) * 1.45);
+  WHEEL_X.forEach((wx, i) => {
+    for (const s of [0, 1]) {
+      const k = s * 6 + i,
+        o = s ? TANK.trackCenter : -TANK.trackCenter;
+      fx.scrub(k, a[0] + fwd.x * wx + right.x * o, a[2] + fwd.z * wx + right.z * o, fwd.x, fwd.z, pivot && a[32 + k] > 4000 && a[16 + k] < 0.12);
     }
   });
-  stage.ground.uTank.value.set(a[0], a[2], fwd.x, fwd.z);
+  cars.forEach((_, i) => {
+    const [cx, cz, cyaw] = stats!.center[i];
+    // 车越扁、越散，车底的暗影越淡
+    stage.ground.uCars.value[i].set(cx, cz, cyaw, 0.82 * Math.max(0, Math.min(1, (stats!.height[i] - 0.35) / 0.95)));
+    if (stats!.height[i] < 1.0 && f.dirty[i]) {
+      fx.leak(i, cx + Math.cos(cyaw) * 1.45, cz - Math.sin(cyaw) * 1.45);
+    }
+  });
+  stage.ground.uTank.value.set(a[0], a[2], fwd.x, -fwd.z);
 }
 
 function emit(dt: number) {
   if (!stats || dt <= 0) return;
-  const v = Math.abs(stats.speed);
+  const v = groundSpeed;
   exhaustDebt += dt * (4 + 16 * stats.engineLoad);
   while (exhaustDebt > 1) {
     exhaustDebt--;
@@ -263,7 +285,6 @@ function emit(dt: number) {
 // ---- 驾驶 -------------------------------------------------------------
 const keys = new Set<string>();
 const DRIVE = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
-const END = 9.5;
 
 function drive(): DriveInput {
   const speedLimit = state.limit / 3.6;
@@ -272,17 +293,15 @@ function drive(): DriveInput {
   const t = Number(on('KeyD', 'ArrowRight')) - Number(on('KeyA', 'ArrowLeft'));
   if (f || t || on('Space')) {
     state.manual = true;
-    state.auto = 0;
+    state.auto = null;
   }
   if (state.manual) return { throttle: f, steer: t, brake: on('Space') || (!f && !t), speedLimit };
-  if (state.auto) {
-    const done = state.auto > 0 ? tankPos.x > END : tankPos.x < -END;
-    if (done) state.auto = 0;
-    else {
-      // 自动驾驶只负责把车头摆正、压着中线走
-      const steer = Math.max(-0.5, Math.min(0.5, tankYaw * 1.6 - tankPos.z * 0.35 * state.auto));
-      return { throttle: state.auto, steer, brake: false, speedLimit };
-    }
+  if (state.auto && stats) {
+    const c = stats.center;
+    const mean = (k: 0 | 1) => c.reduce((s, p) => s + p[k], 0) / c.length;
+    const d = state.auto.drive({ time: stats.time, x: tankPos.x, z: tankPos.z, yaw: tankYaw, carX: mean(0), carZ: mean(1) }, speedLimit);
+    if (d) return d;
+    state.auto = null;
   }
   return { throttle: 0, steer: 0, brake: true, speedLimit };
 }
@@ -315,19 +334,21 @@ function updateUI(now: number) {
   const flat = Math.min(...stats.height) < 1.2;
   let phase = '待命';
   if (!ready) phase = '正在搭建车身结构…';
+  else if (state.auto?.phase === 'spin') phase = `原地旋转 ${Math.min(360, Math.round(state.auto.turned / deg))}°`;
   else if (touching && Math.abs(stats.speed) > 0.05) phase = '碾压中';
   else if (touching) phase = '停在车上';
   else if (Math.abs(stats.speed) > 0.1) phase = flat ? '已经压过' : '接近中';
   else if (flat) phase = '已经压过';
   if (ready && state.slow === 1 && sim.rate < 0.85 && Math.abs(stats.speed) > 0.1) phase += ' · 已自动放慢';
   text('phase', phase);
-  const go = state.auto ? '停车' : tankPos.x > 3 ? '倒车再压一遍' : flat ? '前进再压一遍' : '开始碾压';
+  const again = state.plan === 'spin' ? '再转一圈' : '再压一遍';
+  const go = state.auto ? '停车' : tankPos.x > 3 ? '倒车' + again : flat ? '前进' + again : '开始碾压';
   text('go', go);
 }
 
 $('go').onclick = () => {
   state.manual = false;
-  state.auto = state.auto ? 0 : tankPos.x > 3 ? -1 : 1;
+  state.auto = state.auto ? null : new Autopilot(tankPos.x > 3 ? -1 : 1, state.plan);
 };
 $('reset').onclick = () => void rebuild(false);
 $('more').onclick = () => {
@@ -349,6 +370,10 @@ const segment = (id: string, pick: (v: string) => void) => {
 };
 segment('scene', (v) => {
   state.scene = v as SceneName;
+  void rebuild(false);
+});
+segment('plan', (v) => {
+  state.plan = v as Plan;
   void rebuild(false);
 });
 segment('slow', (v) => (state.slow = Number(v)));
@@ -429,7 +454,7 @@ function frame(now: number) {
     const f = sim.tick(dt, drive());
     if (f) {
       apply(f, state.slow);
-      sound.update(f.stats.speed, f.stats.engineLoad, f.stats.power * state.slow, f.stats.broken, state.slow);
+      sound.update(groundSpeed, f.stats.engineLoad, f.stats.power * state.slow, f.stats.broken, state.slow);
       sim.recycle(f);
     }
     emit(dt * Math.min(1, sim.rate));

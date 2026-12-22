@@ -116,7 +116,7 @@ dl {
 }
 #gauges dl > div {
   display: grid;
-  grid-template-columns: 84px 1fr;
+  grid-template-columns: 78px 1fr;
   align-items: center;
   min-height: 24px;
 }
@@ -124,20 +124,23 @@ dd {
   margin: 0;
   position: relative;
 }
+/* 右边 52px 留给数字，黄条再长也不压字 */
+#gauges dl:not(.nums) dd {
+  padding-right: 52px;
+  height: 18px;
+}
 #gauges dd i {
-  position: absolute;
-  inset: 3px auto 3px 0;
+  display: block;
   width: 0;
+  height: 100%;
   background: var(--hit);
   border-radius: 2px;
-  opacity: 0.85;
 }
-#gauges dd span {
-  position: relative;
-  display: block;
-  text-align: right;
+#gauges dl:not(.nums) dd span {
+  position: absolute;
+  inset: 0 0 0 auto;
+  line-height: 18px;
   font-weight: 600;
-  text-shadow: 0 0 4px rgb(34 38 28 / 0.9);
 }
 #gauges .nums {
   display: grid;
@@ -253,6 +256,11 @@ input[type='range'] {
   padding: 16px;
   font-size: 16px;
 }
+@media (max-height: 700px) {
+  #keys {
+    display: none;
+  }
+}
 @media (max-width: 860px) {
   h1 {
     font-size: 19px;
@@ -300,11 +308,16 @@ input[type='range'] {
   }
   #options {
     display: none;
-    max-height: 46vh;
+    max-height: clamp(40vh, 100vh - 390px, 49vh);
     overflow-y: auto;
   }
   #panel.open #options {
     display: block;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
   }
   #keys {
     display: none;
@@ -370,7 +383,7 @@ input[type='range'] {
     display: none;
   }
   #options {
-    max-height: 52vh;
+    max-height: 48vh;
     overflow-y: auto;
   }
   #gauges {

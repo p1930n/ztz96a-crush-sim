@@ -4,7 +4,7 @@ import { SUN } from './stage';
 
 const MAX_SHARDS = 3600;
 const MAX_PUFFS = 420;
-const MARKS = 900;
+const MARKS = 2600;
 
 export class Effects {
   readonly group = new THREE.Group();
@@ -27,6 +27,8 @@ export class Effects {
   private marks: THREE.Mesh;
   private mHead = 0;
   private mLast: ([number, number, number, number, number] | null)[] = [null, null];
+  /** 每个负重轮上一段搓痕的终点 x z、方向 x z、累计长度 */
+  private sLast: ([number, number, number, number, number] | null)[] = Array(12).fill(null);
 
   private leaks: { mesh: THREE.Mesh; amount: { value: number }; on: boolean }[] = [];
 
@@ -96,7 +98,13 @@ void main(){ vec2 q = gl_PointCoord * 2.0 - 1.0; float r = length(q); if (r > 1.
         fragmentShader: `varying vec2 u;
 float h(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
 float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
-void main(){ float x = abs(u.x * 2.0 - 1.0); float y = fract(u.y / 0.138);
+void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不匀
+    float e = smoothstep(1.0, 0.2, abs(u.x * 2.0 - 5.0));
+    float s = n(vec2(u.x * 26.0, u.y * 0.7)) * 0.65 + n(vec2(u.x * 7.0, u.y * 0.35 + 9.0)) * 0.6;
+    gl_FragColor = vec4(vec3(0.035, 0.030, 0.026), e * 0.34 * smoothstep(0.25, 0.95, s));
+    #include <colorspace_fragment>
+    return; }
+  float x = abs(u.x * 2.0 - 1.0); float y = fract(u.y / 0.138);
   float bar = smoothstep(0.08, 0.16, y) * smoothstep(0.62, 0.5, y);
   float pad = smoothstep(1.0, 0.94, x);
   bar = mix(bar, 0.45, smoothstep(0.012, 0.05, fwidth(u.y)));
@@ -119,6 +127,7 @@ void main(){ float x = abs(u.x * 2.0 - 1.0); float y = fract(u.y / 0.138);
     (this.marks.geometry.getAttribute('position').array as Float32Array).fill(0);
     this.marks.geometry.getAttribute('position').needsUpdate = true;
     this.mLast = [null, null];
+    this.sLast.fill(null);
     for (const l of this.leaks) {
       this.group.remove(l.mesh);
       l.mesh.geometry.dispose();
@@ -171,20 +180,45 @@ void main(){ float x = abs(u.x * 2.0 - 1.0); float y = fract(u.y / 0.138);
       return;
     }
     if (Math.hypot(x - last[0], z - last[1]) < 0.22) return;
-    const w = 0.27;
+    this.strip([last[0], last[1]], [last[2], last[3]], [x, z], [dx, dz], 0.27, 0, last[4], travel);
+    this.mLast[side] = [x, z, dx, dz, travel];
+  }
+
+  /** 原地转向时，每个负重轮下的履带横着搓过地面留下的弧形黑印。dx、dz 是车体前向 */
+  scrub(wheel: number, x: number, z: number, dx: number, dz: number, on: boolean) {
+    const last = this.sLast[wheel];
+    if (!on || !last) {
+      this.sLast[wheel] = on ? [x, z, 0, 0, wheel * 23] : null;
+      return;
+    }
+    const mx = x - last[0],
+      mz = z - last[1];
+    const d = Math.hypot(mx, mz);
+    if (d < 0.2) return;
+    const ux = mx / d,
+      uz = mz / d,
+      v = last[4] + d;
+    this.sLast[wheel] = [x, z, ux, uz, v];
+    // 主要沿车体前后方向滚动时不算搓地
+    if (Math.abs(mx * dx + mz * dz) > 0.8 * d) return;
+    const from: [number, number] = last[2] || last[3] ? [last[2], last[3]] : [ux, uz];
+    this.strip([last[0], last[1]], from, [x, z], [ux, uz], 0.34, 2, last[4], v);
+  }
+
+  /** 贴地画一段带子；shift = 2 时着色器按搓痕画 */
+  private strip(a: [number, number], da: [number, number], b: [number, number], db: [number, number], w: number, shift: number, v0: number, v1: number) {
     const i = this.mHead++ % MARKS;
     const p = this.marks.geometry.getAttribute('position') as THREE.BufferAttribute;
     const u = this.marks.geometry.getAttribute('uv') as THREE.BufferAttribute;
-    const e = (k: number, cx: number, cz: number, ax: number, az: number, s: number, v: number) => {
-      p.setXYZ(4 * i + k, cx - az * w * s, 0.004, cz + ax * w * s);
-      u.setXY(4 * i + k, (s + 1) / 2, v);
+    const e = (k: number, c: [number, number], d: [number, number], s: number, v: number) => {
+      p.setXYZ(4 * i + k, c[0] - d[1] * w * s, 0.004, c[1] + d[0] * w * s);
+      u.setXY(4 * i + k, shift + (s + 1) / 2, v);
     };
-    e(0, last[0], last[1], last[2], last[3], -1, last[4]);
-    e(1, last[0], last[1], last[2], last[3], 1, last[4]);
-    e(2, x, z, dx, dz, -1, travel);
-    e(3, x, z, dx, dz, 1, travel);
+    e(0, a, da, -1, v0);
+    e(1, a, da, 1, v0);
+    e(2, b, db, -1, v1);
+    e(3, b, db, 1, v1);
     p.needsUpdate = u.needsUpdate = true;
-    this.mLast[side] = [x, z, dx, dz, travel];
   }
 
   /** 发动机舱被压坏后，地上慢慢漫开一滩油液 */

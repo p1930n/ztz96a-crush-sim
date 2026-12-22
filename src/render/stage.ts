@@ -139,7 +139,7 @@ float slab; float joint; float grit;`,
   vec2 d = vW - uTank.xy; vec2 q = vec2(d.x * uTank.z - d.y * uTank.w, d.x * uTank.w + d.y * uTank.z);
   float ao = 1.0 - 0.88 * boxAO(q, vec2(2.9, 1.6), 0.55);
   for (int i = 0; i < 3; i++) if (uCars[i].w > 0.0) { vec2 g = vW - uCars[i].xy; float cs = cos(uCars[i].z), sn = sin(uCars[i].z);
-    ao *= 1.0 - 0.82 * boxAO(vec2(g.x * cs - g.y * sn, g.x * sn + g.y * cs), vec2(2.1, 0.8), 0.45); }
+    ao = min(ao, 1.0 - uCars[i].w * boxAO(vec2(g.x * cs - g.y * sn, g.x * sn + g.y * cs), vec2(2.1, 0.8), 0.45)); }
   reflectedLight.indirectDiffuse *= ao; reflectedLight.indirectSpecular *= ao;
 }`,
         );

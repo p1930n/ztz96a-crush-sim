@@ -290,12 +290,12 @@ export class Tank {
     for (let s = 0; s < 2; s++) {
       const u = this.belt[s];
       const dir = s ? -1 : 1;
-      let target = input.throttle * input.speedLimit + dir * input.steer * Math.max(1.1, 0.42 * Math.abs(input.throttle) * input.speedLimit);
+      let target = input.throttle * input.speedLimit + dir * input.steer * Math.max(T.pivotSpeed, 0.42 * Math.abs(input.throttle) * input.speedLimit);
       if (input.brake) target = 0;
       const pow = (T.enginePower * T.driveEfficiency) / 2 / Math.max(0.3, Math.abs(u));
       const accel = (target - u) * u >= 0 && target !== 0;
       const max = accel ? Math.min(T.maxTrackForce, pow) : T.brakeForce;
-      const F = Math.max(-max, Math.min(max, (target - u) * 9e4));
+      const F = Math.max(-max, Math.min(max, (target - u) * 5e5));
       this.driveForce[s] = F;
       this.belt[s] = u + ((F - drag[s]) / T.trackInertia) * H;
       this.travel[s] += this.belt[s] * H;

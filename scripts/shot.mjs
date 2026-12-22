@@ -1,4 +1,5 @@
 // 逐帧推进仿真并截图：node scripts/shot.mjs <输出目录> <场景> <视角> <秒,秒,...> [车速km/h] [宽x高]
+// 环境变量：PLAN=spin 车上原地转；OFF=横向错位；BARE=1 隐藏界面；DPR=2 高清
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 const bare = process.env.BARE === '1';
@@ -12,12 +13,12 @@ p.on('console', (m) => ['error', 'warning'].includes(m.type()) && !/GPU stall|sw
 p.on('pageerror', (e) => console.log('[pageerror]', e.message));
 await p.goto('http://localhost:5173/#shot');
 await p.waitForFunction(() => window.__app?.isReady(), null, { timeout: 90000 });
-await p.evaluate(async ([scene, cam, kmh, off]) => {
+await p.evaluate(async ([scene, cam, kmh, off, plan]) => {
   const a = window.__app;
-  a.state.scene = scene; a.state.limit = Number(kmh); a.state.offset = off;
+  a.state.scene = scene; a.state.limit = Number(kmh); a.state.offset = off; a.state.plan = plan;
   a.setCamera(cam, true);
   await a.rebuild(true);
-}, [scene, cam, kmh, Number(process.env.OFF ?? 0)]);
+}, [scene, cam, kmh, Number(process.env.OFF ?? 0), process.env.PLAN ?? 'pass']);
 if (bare) await p.addStyleTag({ content: 'header,nav,section,#pad{display:none!important}' });
 let t = 0;
 for (const T of times.split(',').map(Number)) {

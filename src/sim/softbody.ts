@@ -39,6 +39,9 @@ export interface ClusterDef {
 }
 /** 薄板法线方向的承载力相对面内的比例。 */
 const OUT_OF_PLANE = 0.35;
+/** 板材反复弯折会疲劳断裂：越过软化段后，再累计这么长的塑性位移（米）就几乎不承力。 */
+const FATIGUE = 0.9;
+const FATIGUE_MIN = 0.05;
 const WEAK = 1 / (OUT_OF_PLANE * OUT_OF_PLANE) - 1;
 
 /** 建模阶段用普通数组，方便追加。 */
@@ -692,6 +695,12 @@ export class Cluster {
   q2 = 0;
   q3 = 1;
 
+  /** 相对初始姿态绕竖轴转过的角度 */
+  get turn(): number {
+    const { q0, q1, q2, q3 } = this;
+    return Math.atan2(2 * (q0 * q2 + q1 * q3), 1 - 2 * (q1 * q1 + q2 * q2));
+  }
+
   constructor(b: SoftBody, d: ClusterDef) {
     this.idx = Int32Array.from(d.nodes);
     this.r = new Float64Array(3 * this.idx.length);
@@ -839,7 +848,9 @@ export class Cluster {
         d2 += t * t * WEAK;
       }
       const u = slip[k];
-      const f = cap[k] * (u < soften ? 1 - ((1 - residual) * u) / soften : residual);
+      let hold = u < soften ? 1 - ((1 - residual) * u) / soften : residual;
+      if (axis !== null && u > soften) hold *= Math.max(FATIGUE_MIN, 1 - (u - soften) / FATIGUE);
+      const f = cap[k] * hold;
       const lim = (f * w[i]) / stiff; // 允许的弹性偏离
       if (d2 > lim * lim) {
         yielded = true;

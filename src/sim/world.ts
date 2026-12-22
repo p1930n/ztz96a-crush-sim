@@ -27,6 +27,8 @@ export interface CarState {
   shattered: Set<number>;
   burst: boolean[];
   contacts: number;
+  /** 节点最多的那个车身簇，用它的姿态代表整车朝向 */
+  frame: number;
 }
 
 /** 两个水平矩形是否相交（分离轴）。 */
@@ -64,8 +66,14 @@ export class World {
       shattered: new Set<number>(),
       burst: [false, false, false, false],
       contacts: 0,
+      frame: 0,
     }));
     this.body = new SoftBody(b);
+    for (const c of this.cars) {
+      const { c0, c1 } = c.build.range;
+      c.frame = c0;
+      for (let i = c0; i < c1; i++) if (b.clusters[i].nodes.length > b.clusters[c.frame].nodes.length) c.frame = i;
+    }
     this.hRest0 = this.body.hR.slice();
     this.tank = new Tank(cfg.tank.x, cfg.tank.z, cfg.tank.yaw);
     this.settle();
@@ -149,7 +157,8 @@ export class World {
     }
   }
 
-  private center(c: CarState): Placement {
+  /** 车现在的中心和朝向（被推走、拧转之后也跟得上） */
+  center(c: CarState): Placement {
     const { n0, n1 } = c.build.range;
     let x = 0,
       z = 0;
@@ -158,7 +167,7 @@ export class World {
       z += this.body.p[3 * i + 2];
     }
     const k = Math.ceil((n1 - n0) / 7);
-    return { x: x / k, z: z / k, yaw: c.place.yaw };
+    return { x: x / k, z: z / k, yaw: c.place.yaw + this.body.clusters[c.frame].turn };
   }
 
   private checkBreakage(ci: number) {

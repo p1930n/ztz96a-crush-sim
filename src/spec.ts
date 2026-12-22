@@ -28,6 +28,7 @@ export const TANK = {
   driveEfficiency: 0.75, // [估算] 发动机到主动轮
   maxTrackForce: 190e3, // [估算] 单侧履带最大牵引力（低速）
   brakeForce: 170e3, // [估算] 单侧履带最大制动力
+  pivotSpeed: 1.4, // [估算] 原地转向时两侧履带反向的线速度 m/s；没查到 96A 转向机构的公开资料
   trackInertia: 2600, // [估算] 单侧履带和传动件折算到直线运动的质量
 
   wheelRadius: 0.36, // [估算]

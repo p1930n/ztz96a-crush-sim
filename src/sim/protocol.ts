@@ -16,6 +16,8 @@ export interface FrameStats {
   hull: number;
   /** 每辆车残骸高度（m） */
   height: number[];
+  /** 每辆车现在的 x、z、朝向 */
+  center: [number, number, number][];
   /** 这一帧塑性变形功率（W）与断裂数 */
   power: number;
   broken: number;
@@ -81,6 +83,10 @@ export class SimCore {
       track: [tank.carForce[0], tank.carForce[1]],
       hull: tank.hullForce,
       height: cars.map((_, i) => w.carHeight(i)),
+      center: cars.map((c) => {
+        const p = w.center(c);
+        return [p.x, p.z, p.yaw];
+      }),
       power: (body.dissipated - this.lastE) / dt,
       broken: body.broken - this.lastB,
       energy: body.dissipated,

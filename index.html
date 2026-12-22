@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>96A 坦克压车</title>
-    <meta name="claude:search" content="96A 坦克压车：一个可以自己驾驶的 3D 物理仿真页面。坦克按 42.8 吨的重量、独立悬挂和履带摩擦运动，轿车按弹塑性结构被压扁，玻璃会碎、轮胎会爆。可换车辆摆放方式、车速、慢放倍率和视角。" />
+    <meta name="claude:search" content="96A 坦克压车：一个可以自己驾驶的 3D 物理仿真页面。坦克按 42.8 吨的重量、独立悬挂和履带摩擦运动，轿车按弹塑性结构被压扁，玻璃会碎、轮胎会爆。可以直接压过，也可以开到车顶上原地旋转，还能换车辆摆放、车速、慢放倍率和视角。" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -46,6 +46,13 @@
       </div>
       <div id="options">
         <fieldset>
+          <legend>碾压方式</legend>
+          <div class="seg" id="plan">
+            <button data-v="pass" aria-pressed="true">直接压过</button>
+            <button data-v="spin" aria-pressed="false">车上原地转</button>
+          </div>
+        </fieldset>
+        <fieldset>
           <legend>车辆摆放</legend>
           <div class="seg" id="scene">
             <button data-v="cross" aria-pressed="true">横向</button>
@@ -63,10 +70,16 @@
             <button data-v="0.1" aria-pressed="false">⅒×</button>
           </div>
         </fieldset>
-        <label for="limit">坦克车速 <output id="limit-out">10 km/h</output></label>
-        <input id="limit" type="range" min="3" max="40" step="1" value="10" />
-        <label for="offset">横向错位 <output id="offset-out">0.0 m</output></label>
-        <input id="offset" type="range" min="-1.6" max="1.6" step="0.1" value="0" />
+        <div class="pair">
+          <div>
+            <label for="limit">坦克车速 <output id="limit-out">10 km/h</output></label>
+            <input id="limit" type="range" min="3" max="40" step="1" value="10" />
+          </div>
+          <div>
+            <label for="offset">横向错位 <output id="offset-out">0.0 m</output></label>
+            <input id="offset" type="range" min="-1.6" max="1.6" step="0.1" value="0" />
+          </div>
+        </div>
         <fieldset>
           <legend>漆色</legend>
           <div id="paint"></div>
