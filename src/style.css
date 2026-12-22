@@ -166,6 +166,17 @@ button[aria-pressed='true'] {
   font-size: 17px;
   color: var(--ink);
 }
+#card .pick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 18px;
+  color: var(--dim);
+}
+#card .pick .seg {
+  width: 190px;
+}
 #card .primary {
   margin-top: 22px;
   padding: 0 44px;

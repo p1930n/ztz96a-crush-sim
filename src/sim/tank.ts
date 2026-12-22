@@ -5,7 +5,7 @@
  *
  * 局部坐标原点：车体中点正下方、静止时的地面高度。
  */
-import { CLEAT, G, SUBSTEP, TANK, WHEEL_X } from '../spec';
+import { CLEAT, G, SUBSTEP, TANK, TRACKS, WHEEL_X, type TrackKind } from '../spec';
 import type { Range, SoftBody } from './softbody';
 
 const T = TANK;
@@ -97,7 +97,11 @@ export class Cleats {
   rips: Rip[] = [];
   /** 刮擦的接触点很多，隔几个报一个 */
   skip = 0;
-  constructor(private b: SoftBody) {
+  /** @param soft 着地的是胶块：拉不住就滑开，只有铁皮自己被扯断了才算撕开 */
+  constructor(
+    private b: SoftBody,
+    readonly soft = false,
+  ) {
     const { n, eA, eB } = b;
     this.hold = new Float32Array(n);
     this.on = new Uint8Array(n);
@@ -199,6 +203,8 @@ export class Tank {
 
   /** 履带对这块场地的附着系数 */
   ground: number = T.muGround;
+  /** 装的哪种履带 */
+  tracks: TrackKind = 'steel';
 
   constructor(x: number, z: number, yaw: number) {
     const w = 2 * Math.PI * T.suspensionFreq;
@@ -534,8 +540,9 @@ export class Tank {
       c.u[i] -= et - ct;
       if (c.slot[i] > CLEAT.slot || Math.abs(et) > CLEAT.slot || en < -CLEAT.slot || Math.abs(ez) > CLEAT.slot * 1.6) {
         done = true;
-        if (c.rips.length < 24) c.rips.push({ torn: true, pos: [p[k], p[k + 1], p[k + 2]], vel });
-        damage[i] += 0.35;
+        const torn = !c.soft || c.through[i] === 1;
+        if (torn && c.rips.length < 24) c.rips.push({ torn, pos: [p[k], p[k + 1], p[k + 2]], vel });
+        damage[i] += torn ? 0.35 : 0.04;
       } else if (!done) {
         const lx = tx * ct + snx[o + j] * cn,
           ly = ty * ct + sny[o + j] * cn;
@@ -550,7 +557,7 @@ export class Tank {
         this.addForce(-cx * g, -cy * g, -cz_ * g, p[k], p[k + 1], p[k + 2]);
         // 勾住之后和履带同速，不会被弹出去
         for (let n = 0; n < 3; n++) q[k + n] = p[k + n] - vel[n] * H;
-        if (rest > 0) damage[i] += rest * 4;
+        if (rest > 0) damage[i] += rest * (c.soft ? 0.6 : 4);
         c.tear(i);
       }
     }
@@ -563,6 +570,7 @@ export class Tank {
 
   /** 与一辆车的全部节点求接触。返回接触节点数。 */
   collide(b: SoftBody, r: Range, cleats?: Cleats): number {
+    const { muCar, pitch, sparks } = TRACKS[this.tracks];
     const { p, q, w, m, damage, dirt } = b;
     const { R, sx, sy, ex, snx, sny, nSeg, iFront, iRear } = this;
     const half = T.trackWidth / 2 + NODE_R;
@@ -715,7 +723,7 @@ export class Tank {
         cy = 0,
         cz = 0;
       if (s > 1e-9 && !hooked) {
-        const e = Math.min(1, ((onHull ? T.muHull : T.muCar) * d) / s);
+        const e = Math.min(1, ((onHull ? T.muHull : muCar) * d) / s);
         cx = -dx * e;
         cy = -dy * e;
         cz = -dz * e;
@@ -735,7 +743,7 @@ export class Tank {
         this.hullForce += Fy * 0.03;
         continue;
       }
-      if (cleats && cleats.hold[i] !== 0 && s > GRIND * H && svx * svx + svy * svy + svz * svz > GRIND * GRIND && d * g > CLEAT.press && ++cleats.skip % 25 === 0 && cleats.rips.length < 24)
+      if (cleats && cleats.hold[i] !== 0 && s > GRIND * H && svx * svx + svy * svy + svz * svz > GRIND * GRIND && d * g > CLEAT.press && ++cleats.skip % sparks === 0 && cleats.rips.length < 24)
         cleats.rips.push({ torn: false, pos: [p[k], p[k + 1], p[k + 2]], vel: [svx, svy, svz] });
       if (hooked) cleats!.idle[i] = 0;
       else if (cleats && cleats.hold[i] > 0 && d * g > CLEAT.press) {
@@ -743,7 +751,7 @@ export class Tank {
         const o = side * MAXSEG;
         const a = this.arc[o + seg] + (lx - sx[o + seg]) * tx + (ly - sy[o + seg]) * ty;
         const u = a - this.travel[side];
-        if (Math.abs(u - Math.round(u / CLEAT.pitch) * CLEAT.pitch) < CLEAT.reach) {
+        if (Math.abs(u - Math.round(u / pitch) * pitch) < CLEAT.reach) {
           cleats.on[i] = side + 1;
           cleats.u[i] = u;
           cleats.z[i] = lz;

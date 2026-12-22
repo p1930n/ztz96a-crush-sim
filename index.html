@@ -67,6 +67,13 @@
           </div>
         </fieldset>
         <fieldset>
+          <legend>履带</legend>
+          <div class="seg" data-tracks>
+            <button data-v="steel" aria-pressed="true">全钢</button>
+            <button data-v="rubber" aria-pressed="false">挂胶</button>
+          </div>
+        </fieldset>
+        <fieldset>
           <legend>播放速度</legend>
           <div class="seg" id="slow">
             <button data-v="1" aria-pressed="true">1×</button>
@@ -116,6 +123,13 @@
       <h2>夜院</h2>
       <p class="lead">从车里往外看。车尾顶着砖墙，前面只有一条路。</p>
       <p>把灯关掉，戴上耳机。不用操作，拖动画面可以转头。</p>
+      <div class="pick">
+        <span id="t-label">履带</span>
+        <div class="seg" data-tracks aria-labelledby="t-label">
+          <button data-v="steel" aria-pressed="true">全钢</button>
+          <button data-v="rubber" aria-pressed="false">挂胶</button>
+        </div>
+      </div>
       <button id="play" class="primary">开始</button>
     </section>
 

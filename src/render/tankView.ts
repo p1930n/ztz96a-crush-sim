@@ -1,7 +1,9 @@
 /** 96A 坦克画面模型。尺寸取自 spec，外形按公开照片的特征手工搭建，不是测绘模型。 */
 import * as THREE from 'three';
-import { TANK as T, WHEEL_X } from '../spec';
-import { at, bar, box, latheZ, loft, merge, plain, prism, rodX, rodY, rodZ, type XY } from './shapes';
+import { TANK as T, TRACKS, WHEEL_X, type TrackKind } from '../spec';
+import { at, bar, box, latheZ, loft, merge, prism, rodX, rodY, rodZ, type XY } from './shapes';
+import { dress, tankMaterial } from './paint';
+import { linkGeometry, mirrorZ, sprocketGeometry } from './tracks';
 
 type G = THREE.BufferGeometry;
 const both = (f: (s: 1 | -1) => G | G[]): G[] => ([1, -1] as const).flatMap((s) => f(s));
@@ -22,50 +24,6 @@ const RING_X = TURRET_X - 0.1;
 const TRUNNION = TURRET_X + 1.05;
 /** 大灯位置（车体坐标），z 取正负两个 */
 export const HEADLAMP = { x: 2.84, y: 1.27, z: 0.86 };
-
-/** 三色迷彩 + 下部积尘，直接在着色器里按车体坐标生成。 */
-function camoMaterial(): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.12 });
-  m.onBeforeCompile = (s) => {
-    s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vObj;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\nvObj = (instanceMatrix * vec4(position, 1.0)).xyz;\n#else\nvObj = position;\n#endif');
-    s.fragmentShader = s.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-varying vec3 vObj;
-float h31(vec3 p){ p=fract(p*0.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+p.y)*p.z); }
-float vnoise(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
-  return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
-             mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z); }`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-{
-  vec3 p = vObj + vec3(11.3, 4.1, 7.7);
-  vec3 q = p + 0.35 * vec3(vnoise(p * 2.3), vnoise(p * 2.3 + 5.0), vnoise(p * 2.3 + 9.0));
-  float a = vnoise(q * vec3(0.95, 1.25, 1.05));
-  float b = vnoise(q * vec3(0.85, 1.35, 1.0) + 31.0);
-  vec3 green = vec3(0.066, 0.094, 0.040);
-  vec3 sand  = vec3(0.205, 0.200, 0.088);
-  vec3 dark  = vec3(0.022, 0.024, 0.019);
-  vec3 c = green;
-  c = mix(c, sand, smoothstep(0.555, 0.57, a));
-  c = mix(c, dark, smoothstep(0.62, 0.635, b));
-  float n = vnoise(vObj * 9.0) * 0.6 + vnoise(vObj * 31.0) * 0.4;
-  c *= 0.86 + 0.28 * n;
-  float dust = smoothstep(1.25, 0.35, vObj.y) * 0.75 + 0.10;
-  dust *= smoothstep(0.25, 0.75, n + 0.12);
-  c = mix(c, vec3(0.235, 0.185, 0.125), clamp(dust, 0.0, 0.85) * 0.75);
-  diffuseColor.rgb *= c;
-}`,
-      )
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor + 0.14 * (vnoise(vObj * 17.0) - 0.5), 0.3, 1.0);');
-  };
-  return m;
-}
 
 function hullParts() {
   /** 右前挡泥板单独成件：顶上车以后会被履带扯掉 */
@@ -146,6 +104,26 @@ function hullParts() {
   // 左后排气口
   dark.push(at(box(0.5, 0.2, 0.1, 0.02), -2.55, 1.3, -1.66));
   for (let i = 0; i < 5; i++) dark.push(at(box(0.012, 0.16, 0.03, 0.002), -2.73 + i * 0.09, 1.3, -1.72));
+  // 牵引钢缆：沿翼子板外缘走，两头是环
+  for (const s of [1, -1] as const) {
+    const pts: [number, number, number][] = [[1.95, 1.2, 1.12], [1.2, 1.185, 1.1], [0.2, 1.19, 1.095], [-0.9, 1.185, 1.1], [-2.0, 1.19, 1.095], [-2.7, 1.2, 1.14]].map(([x, y, z]) => [x, y, s * z]);
+    dark.push(...cable(pts, 0.014), at(plainTorus(0.055, 0.016), 2.02, 1.2, s * 1.12, Math.PI / 2, 0, 0), at(plainTorus(0.055, 0.016), -2.77, 1.2, s * 1.14, Math.PI / 2, 0, 0));
+    for (const x of [1.3, 0.1, -1.1, -2.2]) dark.push(at(box(0.05, 0.045, 0.06, 0.006), x, 1.19, s * 1.1));
+  }
+  // 焊缝：首上与侧板、车体与翼子板的交线
+  for (const s of [1, -1] as const) camo.push(...weld([3.08, 1.01, s * 1.075], [1.6, 1.4, s * 1.075]), ...weld([1.55, 1.405, s * 1.07], [-2.95, 1.375, s * 1.07]), ...weld([3.05, 0.86, s * 1.07], [2.37, 0.49, s * 1.07]));
+  camo.push(...weld([3.1, 1.005, -1.05], [3.1, 1.005, 1.05]));
+  // 托带轮：每侧三个，挂在车体侧面托住上支履带
+  for (const s of [1, -1] as const)
+    for (const x of [1.55, 0.05, -1.45]) {
+      camo.push(at(rodZ(0.05, 0.06, 0.3, 14), x, 0.965, s * 1.2));
+      rubber.push(at(latheZ([[0.05, -0.05], [0.105, -0.05], [0.112, -0.04], [0.112, 0.04], [0.105, 0.05], [0.05, 0.05]], 24), x, 0.965, s * 1.33));
+      camo.push(at(rodZ(0.055, 0.055, 0.03, 12), x, 0.965, s * 1.39));
+    }
+  // 平衡肘
+  for (const s of [1, -1] as const) for (const x of WHEEL_X) camo.push(bar([x, T.wheelRadius + T.trackThickness, s * 1.13], [x + 0.33, 0.6, s * 1.1], 0.05, 10), at(rodZ(0.085, 0.085, 0.09, 16), x + 0.33, 0.6, s * 1.1));
+  // 工兵锹、撬棍和备用履带板
+  dark.push(bar([1.05, 1.44, -1.18], [-0.1, 1.44, -1.18], 0.013, 8), at(box(0.26, 0.012, 0.2, 0.004), -0.22, 1.44, -1.18));
   // 尾部：自救木与支架
   dark.push(at(rodZ(0.1, 0.1, 2.3, 14), -3.2, 0.98, 0));
   for (const z of [-0.8, 0.8]) dark.push(at(box(0.16, 0.05, 0.05, 0.006), -3.12, 0.92, z));
@@ -177,6 +155,22 @@ function hullParts() {
     rubber.push(at(box(0.34, 0.012, 0.6, 0.003), -3.16, 0.93, s * 1.39, 0, 0, 1.45));
   }
   return { camo, dark, rubber, optic, lamps, flap };
+}
+
+/** 几个点连成一条稍微下垂的钢缆 */
+function cable(pts: [number, number, number][], r: number): G[] {
+  const c = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)));
+  return [new THREE.TubeGeometry(c, 40, r, 7).toNonIndexed()];
+}
+/** 焊缝：一串压扁的小鱼鳞 */
+function weld(a: [number, number, number], b: [number, number, number]): G[] {
+  const n = Math.round(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 0.05);
+  const out: G[] = [];
+  for (let i = 0; i < n; i++) {
+    const [p, q] = [i / n, (i + 1.12) / n].map((f) => a.map((v, k) => v + (b[k] - v) * f) as [number, number, number]);
+    out.push(bar(p, q, i % 2 ? 0.0095 : 0.011, 5));
+  }
+  return out;
 }
 
 function plainTorus(r: number, t: number): G {
@@ -216,7 +210,7 @@ function turretParts() {
       }
       const q = (i: number, j: number, k: number, l: number) => [...p[i], ...p[j], ...p[k], ...p[i], ...p[k], ...p[l]];
       let v = [...q(0, 1, 5, 4), ...q(1, 2, 6, 5), ...q(3, 0, 4, 7), ...q(2, 3, 7, 6), ...q(0, 3, 2, 1), ...q(4, 5, 6, 7)];
-      if (s > 0) {
+      if (s < 0) {
         const f: number[] = [];
         for (let i = 0; i < v.length; i += 9) f.push(...v.slice(i, i + 3), ...v.slice(i + 6, i + 9), ...v.slice(i + 3, i + 6));
         v = f;
@@ -227,6 +221,12 @@ function turretParts() {
       return g;
     };
     for (const [a, b] of [[0, 0.325], [0.338, 0.66], [0.673, 1]]) camo.push(wedge(a, b));
+    for (const f of [0.08, 0.25, 0.41, 0.58, 0.75, 0.92])
+      for (const d of [0.22, 0.8]) {
+        const x = edge[0][0] + (edge[1][0] - edge[0][0]) * f - 0.62 * d,
+          w = edge[0][1] + (edge[1][1] - edge[0][1]) * f - 0.2 * d;
+        dark.push(at(rodY(0.014, 0.014, 0.014, 6), x + X, 1.787 + 0.29 * d, z(w), 0, 0, -0.43));
+      }
     // 侧面反应装甲
     for (let i = 0; i < 4; i++)
       for (let j = 0; j < 2; j++) camo.push(at(box(0.3, 0.2, 0.07, 0.014), X + 0.12 - i * 0.315, 1.63 + j * 0.215, z(1.225 - j * 0.085), z(-0.36), 0, 0));
@@ -251,6 +251,10 @@ function turretParts() {
   for (let i = 0; i <= 8; i++) dark.push(bar([bx1, 1.55, -0.86 + i * 0.215], [bx1, 2.0, -0.86 + i * 0.215], 0.009));
   for (const s of [1, -1]) for (let i = 1; i < 4; i++) dark.push(bar([bx0 + ((bx1 - bx0) * i) / 4, 1.55, s * (0.98 - 0.03 * i)], [bx0 + ((bx1 - bx0) * i) / 4, 2.0, s * (0.98 - 0.03 * i)], 0.009));
   camo.push(at(box(0.48, 0.3, 0.75, 0.05), X - 1.74, 1.7, 0.38), at(box(0.46, 0.24, 0.7, 0.05), X - 1.74, 1.67, -0.42));
+  for (const [y, z, r, l] of [[1.93, 0.36, 0.085, 0.8], [1.86, -0.42, 0.075, 0.7]]) {
+    dark.push(at(rodZ(r, r * 0.95, l, 14), X - 1.72, y, z, 0, 0.05, 0));
+    for (const o of [-0.28, 0, 0.27]) dark.push(at(rodZ(r + 0.004, r + 0.004, 0.025, 14), X - 1.72, y, z + o * l, 0, 0.05, 0));
+  }
   // 潜渡筒
   camo.push(at(rodZ(0.115, 0.115, 1.5, 20), X - 2.15, 1.86, 0));
 
@@ -318,59 +322,26 @@ function roadWheel() {
     const a = (i / 10) * Math.PI * 2;
     dark.push(at(rodZ(0.012, 0.012, 0.03, 6), Math.cos(a) * 0.115, Math.sin(a) * 0.115, 0.162));
   }
-  return { camo: merge(camo), rubber: merge(rubber), dark: merge(dark) };
+  return { camo: dress(camo), rubber: dress(rubber), dark: dress(dark) };
 }
 
-function sprocketGeo(): G {
-  const r = T.sprocket.r;
-  const parts: G[] = [];
-  for (const z of [0.2, -0.2]) {
-    const s = new THREE.Shape();
-    const n = 13;
-    for (let i = 0; i < n * 4; i++) {
-      const a = ((i + 0.5) / (n * 4)) * Math.PI * 2;
-      const rr = i % 4 === 0 || i % 4 === 1 ? r + 0.035 : r - 0.02;
-      if (i) s.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
-      else s.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
-    }
-    const g = new THREE.ExtrudeGeometry(s, { depth: 0.035, bevelEnabled: false });
-    parts.push(at(plain(g), 0, 0, z - 0.017));
-  }
-  parts.push(rodZ(r - 0.06, r - 0.06, 0.4, 30), at(rodZ(0.14, 0.17, 0.12, 24), 0, 0, 0.25));
-  return merge(parts);
-}
 function idlerGeo(): G {
   const r = T.idler.r;
   const parts: G[] = [];
   for (const z of [0.12, -0.12]) parts.push(at(latheZ([[0, 0.02], [0.1, 0.02], [0.15, -0.02], [r - 0.05, 0.02], [r - 0.04, 0.07], [r, 0.07], [r, -0.07], [r - 0.04, -0.07]], 32), 0, 0, z));
   parts.push(at(rodZ(0.07, 0.09, 0.12, 20), 0, 0, 0.2));
-  return merge(parts);
-}
-
-const PITCH = 0.138;
-function linkGeo(): G {
-  const t = T.trackThickness;
-  const w = T.trackWidth;
-  const p: G[] = [
-    at(box(PITCH - 0.022, t * 0.55, w - 0.07, 0.006), 0, -t * 0.42, 0),
-    at(rodZ(0.017, 0.017, w - 0.02, 8), PITCH / 2, -t * 0.4, 0),
-  ];
-  // 外侧着地筋（-y 为外侧）
-  for (const x of [-0.034, 0.03]) p.push(at(box(0.018, 0.02, w - 0.09, 0.004), x, -t * 0.8, 0));
-  for (const z of [-0.2, 0, 0.2]) p.push(at(box(0.075, 0.016, 0.026, 0.004), 0, -t * 0.78, z));
-  // 端部连接器与诱导齿
-  for (const z of [-1, 1]) p.push(at(box(0.075, t * 0.85, 0.035, 0.008), PITCH / 2, -t * 0.45, z * (w / 2 - 0.02)));
-  p.push(at(box(0.05, 0.085, 0.045, 0.012), 0, 0.03, 0));
-  return merge(p);
+  return dress(parts);
 }
 
 export class TankView {
   readonly group = new THREE.Group();
   private wheels: THREE.InstancedMesh[] = [];
-  private links: THREE.InstancedMesh;
-  private sprockets: THREE.InstancedMesh;
+  /** 左右两条履带的板，各有钢和橡胶两部分 */
+  private links: THREE.InstancedMesh[][] = [[], []];
+  private sprockets!: THREE.InstancedMesh;
   private idlers: THREE.InstancedMesh;
-  private perSide: number;
+  tracks: TrackKind = 'steel';
+  private mats: { steel: THREE.Material; pad: THREE.Material; sprocket: THREE.Material };
   readonly muzzle = new THREE.Vector3(MUZZLE, GUN_Y, 0);
   private turret = new THREE.Group();
   private gun = new THREE.Group();
@@ -382,11 +353,12 @@ export class TankView {
   readonly exhaust = new THREE.Vector3(-2.6, 1.32, -1.78);
 
   constructor() {
-    const camo = camoMaterial();
-    const dark = new THREE.MeshStandardMaterial({ color: 0x1d1f1c, roughness: 0.62, metalness: 0.55 });
-    const rubber = new THREE.MeshStandardMaterial({ color: 0x20201e, roughness: 0.95 });
+    const camo = tankMaterial('camo');
+    const dark = tankMaterial('metal', { color: 0x242520, metalness: 0.35 });
+    const rubber = tankMaterial('rubber');
     const optic = new THREE.MeshPhysicalMaterial({ color: 0x0a1518, roughness: 0.08, metalness: 0.2, clearcoat: 1 });
-    const steel = new THREE.MeshStandardMaterial({ color: 0x3b352d, roughness: 0.6, metalness: 0.7, side: THREE.DoubleSide });
+    const steel = tankMaterial('link', { side: THREE.DoubleSide });
+    const sprocket = tankMaterial('metal', { color: 0x4a4334, metalness: 0.6, side: THREE.DoubleSide });
     this.lamp = new THREE.MeshStandardMaterial({ color: 0x9aa0a0, roughness: 0.15, metalness: 0.3, emissive: 0xffe3b8, emissiveIntensity: 0 });
     const add = (g: G, m: THREE.Material, to = this.group) => {
       const o = new THREE.Mesh(g, m);
@@ -397,44 +369,61 @@ export class TankView {
     };
     const h = hullParts(),
       t = turretParts();
-    add(merge(h.camo), camo);
-    add(merge(h.dark), dark);
-    add(merge(h.rubber), rubber);
+    add(dress(h.camo), camo);
+    add(dress(h.dark), dark);
+    add(dress(h.rubber), rubber);
     add(merge(h.optic), optic);
     add(merge(h.lamps), this.lamp).castShadow = false;
     for (const [part, to] of [
       [t, this.turret],
       [t.gun, this.gun],
     ] as const) {
-      add(merge(part.camo), camo, to);
-      add(merge(part.dark), dark, to);
+      add(dress(part.camo), camo, to);
+      add(dress(part.dark), dark, to);
       add(merge(part.optic), optic, to);
       to.matrixAutoUpdate = false;
     }
-    add(merge(h.flap.camo), camo, this.flap);
-    add(merge(h.flap.rubber), rubber, this.flap);
+    add(dress(h.flap.camo), camo, this.flap);
+    add(dress(h.flap.rubber), rubber, this.flap);
     this.flap.matrixAutoUpdate = false;
     this.group.add(this.flap);
     this.turret.add(this.gun);
     this.group.add(this.turret);
 
-    const inst = (g: G, m: THREE.Material, n: number) => {
-      const o = new THREE.InstancedMesh(g, m, n);
-      o.castShadow = o.receiveShadow = true;
-      o.frustumCulled = false;
-      o.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      this.group.add(o);
-      return o;
-    };
+    const inst = this.inst;
     const rw = roadWheel();
-    const disc = camoMaterial();
-    disc.side = THREE.DoubleSide;
+    const disc = tankMaterial('camo', { side: THREE.DoubleSide });
     this.wheels = [inst(rw.camo, disc, 12), inst(rw.rubber, rubber, 12), inst(rw.dark, dark, 12)];
-    this.sprockets = inst(sprocketGeo(), steel, 2);
     this.idlers = inst(idlerGeo(), disc, 2);
-    this.perSide = Math.round(this.loop([0, 0, 0, 0, 0, 0]).total / PITCH);
-    this.links = inst(linkGeo(), steel, this.perSide * 2);
+    this.mats = { steel, pad: rubber, sprocket };
+    this.setTracks('steel');
     this.pose();
+  }
+  private inst = (g: G, m: THREE.Material, n: number) => {
+    const o = new THREE.InstancedMesh(g, m, n);
+    o.castShadow = o.receiveShadow = true;
+    o.frustumCulled = false;
+    o.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(o);
+    return o;
+  };
+
+  /** 换履带：板和主动轮一起换 */
+  setTracks(kind: TrackKind) {
+    if (this.links[0].length && kind === this.tracks) return;
+    this.tracks = kind;
+    for (const o of [...this.links.flat(), this.sprockets]) {
+      if (!o) continue;
+      o.removeFromParent();
+      o.geometry.dispose();
+      o.dispose();
+    }
+    const { steel, rubber } = linkGeometry(kind);
+    const n = TRACKS[kind].links;
+    this.links = [0, 1].map((side) =>
+      [[steel, this.mats.steel], [rubber, this.mats.pad]].flatMap(([g, m]) => (g ? [this.inst(side ? (g as G) : mirrorZ(g as G), m as THREE.Material, n)] : [])),
+    );
+    this.sprockets = this.inst(sprocketGeometry(kind), this.mats.sprocket, 2);
   }
 
   /** 履带中线的闭合折线（以销轴中心计），从诱导轮顶端开始，经前、底、后，再沿上支回来。 */
@@ -456,7 +445,8 @@ export class TankView {
         last = i === WHEEL_X.length - 1;
       arcTo(WHEEL_X[i], y, T.wheelRadius + c, first ? -57 : -84, last ? -123 : -96, first || last ? 5 : 2);
     }
-    arcTo(T.sprocket.x, T.sprocket.y, T.sprocket.r + c, 237, 88, 12);
+    const wrap = px.length;
+    arcTo(T.sprocket.x, T.sprocket.y, T.sprocket.r + c, 237, 88, 24);
     // 上支：三个托带轮之间略微下垂
     const y0 = T.sprocket.y + T.sprocket.r + c,
       y1 = T.idler.y + T.idler.r + c;
@@ -470,7 +460,7 @@ export class TankView {
     py.push(py[0]);
     const s = [0];
     for (let i = 1; i < px.length; i++) s.push(s[i - 1] + Math.hypot(px[i] - px[i - 1], py[i] - py[i - 1]));
-    return { px, py, s, total: s[s.length - 1] };
+    return { px, py, s, total: s[s.length - 1], sprocket: s[wrap] };
   }
 
   /** 炮塔绕座圈转，炮管绕耳轴俯仰；网格顶点仍用车体坐标，迷彩才不会错位。 */
@@ -529,7 +519,7 @@ export class TankView {
     const Z = new THREE.Vector3(0, 0, 1),
       Y = new THREE.Vector3(0, 1, 0);
     const turn = new THREE.Quaternion().setFromAxisAngle(Y, Math.PI);
-    const n = this.perSide;
+    const { links: n, teeth } = TRACKS[this.tracks];
     for (let s = 0; s < 2; s++) {
       const zc = s ? T.trackCenter : -T.trackCenter;
       const lift: number[] = [];
@@ -542,13 +532,16 @@ export class TankView {
         for (const w of o) w.setMatrixAt(k, m);
       };
       for (let i = 0; i < 6; i++) place(this.wheels, s * 6 + i, WHEEL_X[i], T.wheelRadius + T.trackThickness + lift[i], T.wheelRadius + 0.06);
-      place([this.sprockets], s, T.sprocket.x, T.sprocket.y, T.sprocket.r + 0.03);
       place([this.idlers], s, T.idler.x, T.idler.y, T.idler.r + 0.03);
 
       const L = this.loop(lift);
       const step = L.total / n;
       let ph = p.travel[s] % step;
       if (ph < 0) ph += step;
+      // 主动轮跟着板走：齿总是落在两块板的接缝里
+      q.setFromAxisAngle(Z, (237 * Math.PI) / 180 - Math.PI / 2 - (((ph + step / 2 - L.sprocket) / step) * 2 * Math.PI) / teeth);
+      if (!s) q.multiply(turn);
+      this.sprockets.setMatrixAt(s, m.compose(v.set(T.sprocket.x, T.sprocket.y, zc), q, one));
       let seg = 0;
       for (let i = 0; i < n; i++) {
         const d = ph + i * step;
@@ -559,9 +552,9 @@ export class TankView {
         // 链节局部 -y 朝外：行进方向为局部 -x
         q.setFromAxisAngle(Z, Math.atan2(-dy, -dx));
         m.compose(v.set(L.px[seg] + dx * f, L.py[seg] + dy * f, zc), q, one);
-        this.links.setMatrixAt(s * n + i, m);
+        for (const o of this.links[s]) o.setMatrixAt(i, m);
       }
     }
-    for (const w of [...this.wheels, this.links, this.sprockets, this.idlers]) w.instanceMatrix.needsUpdate = true;
+    for (const w of [...this.wheels, ...this.links.flat(), this.sprockets, this.idlers]) w.instanceMatrix.needsUpdate = true;
   }
 }

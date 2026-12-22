@@ -1,15 +1,22 @@
 /** 砖墙材质：一皮一皮错缝砌的红砖，灰缝凹下去；以及跟着物理走的那堵墙。 */
 import * as THREE from 'three';
 import { BLOCK, type BlockBuild } from '../sim/rubble';
+import { surface } from './bake';
 import { merge, at } from './shapes';
 
-const LEN = 0.25;
 const COURSE = BLOCK.h / 6;
 
-/** @param rest 为真时用实例自带的静止位置定砖缝（会动的砌体），否则用世界坐标（固定的墙） */
+/**
+ * 砖面用烘好的贴图，2 米见方一张，砖缝和砌体的皮数对得上。
+ * 下半截抹过水泥墙裙，年头久了一片片往下掉，露出砖来。
+ * @param rest 为真时用实例自带的静止位置定砖缝（会动的砌体），否则用世界坐标（固定的墙）
+ */
 export function brickMaterial(rest: boolean): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 });
+  const br = surface('brick'),
+    co = surface('concrete');
   m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, { tBa: { value: br.a }, tBb: { value: br.b }, tCa: { value: co.a }, tCb: { value: co.b } });
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\n${rest ? 'attribute vec3 aRest;' : ''}\nvarying vec3 vB; varying vec3 vBn;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${rest ? 'vB = position + aRest;' : 'vB = (modelMatrix * vec4(position, 1.0)).xyz;'}\nvBn = normal;`);
@@ -17,44 +24,40 @@ export function brickMaterial(rest: boolean): THREE.MeshStandardMaterial {
       .replace(
         '#include <common>',
         `#include <common>
-varying vec3 vB; varying vec3 vBn;
+varying vec3 vB; varying vec3 vBn; uniform sampler2D tBa, tBb, tCa, tCb;
 float bh(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
 float bn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(bh(i),bh(i+vec2(1,0)),f.x),mix(bh(i+vec2(0,1)),bh(i+vec2(1,1)),f.x),f.y); }
 float bf(vec2 p){ return .55*bn(p)+.28*bn(p*2.1+3.)+.17*bn(p*4.3+9.); }
-vec2 bUV(){ vec3 a = abs(vBn); return a.y > .7 ? vec2(vB.z, vB.x * ${(COURSE / 0.12).toFixed(4)}) : a.x > a.z ? vB.zy : vB.xy; }
-// x 砖编号的随机数，y 高度（1 砖面，0 灰缝）
-vec2 brick(vec2 p){ float r = floor(p.y / ${COURSE.toFixed(5)}); vec2 c = vec2(p.x / ${LEN.toFixed(3)} + .5 * mod(r, 2.), p.y / ${COURSE.toFixed(5)});
-  vec2 id = floor(c), f = fract(c); vec2 e = min(f, 1. - f) * vec2(${LEN.toFixed(3)}, ${COURSE.toFixed(5)});
-  float w = .0038 + .003 * bn(p * 60.); float k = smoothstep(w - .002, w + .002 + .6 * max(fwidth(p.x), fwidth(p.y)), min(e.x, e.y)); return vec2(bh(id + 7.), k); }
-float gB;`,
+vec3 bN; float bR;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
 {
-  vec2 p = bUV(); vec2 b = brick(p); gB = b.y;
-  float g = bf(p * 5.), f = bn(p * 90.);
-  vec3 clay = mix(vec3(.20, .062, .038), vec3(.30, .125, .072), b.x) * (.7 + .45 * g) * (.85 + .3 * f);
-  clay = mix(clay, vec3(.085, .055, .048), step(.80, b.x) * .75);
-  vec3 lime = vec3(.165, .152, .135) * (.6 + .6 * g);
-  vec3 c = mix(lime, clay, b.y);
-  // 墙根返潮、墙头流下来的水渍
-  float wet = smoothstep(.75, .0, vB.y + .5 * (bf(p * 1.7) - .5)) * .55 + smoothstep(.52, .8, bf(vec2(p.x * 3.1, p.y * .35))) * .35;
-  c *= 1. - wet * .62;
-  float salt = smoothstep(.60, .80, bf(p * 1.3 + 20.)) * .35; c = mix(c, vec3(.34, .32, .29), salt * b.y);
-  diffuseColor.rgb = c;
+  vec3 an = abs(vBn), t, b; vec2 p;
+  if (an.y > .7) { p = vec2(vB.z, vB.x * ${(COURSE / 0.12).toFixed(4)}); t = vec3(0., 0., 1.); b = vec3(1., 0., 0.); }
+  else if (an.x > an.z) { p = vB.zy; t = vec3(0., 0., 1.); b = vec3(0., 1., 0.); } else { p = vB.xy; t = vec3(1., 0., 0.); b = vec3(0., 1., 0.); }
+  vec4 ba = texture2D(tBa, p / 2.), bb = texture2D(tBb, p / 2.); vec3 c = ba.rgb * ba.rgb; vec2 nn = bb.xy * 2. - 1.; bR = bb.z;
+  float wide = bf(p * .55 + 3.), mid = bf(p * 2.6);
+  c *= .70 + .62 * wide; c = mix(c, vec3(.42, .40, .36), smoothstep(.62, .85, bf(p * 1.3 + 20.) + .25 * (ba.a - .5)) * .38);
+  // 水泥墙裙：上沿参差，一片片剥落
+  if (${rest ? 'an.x > .7' : 'an.y < .7'}) {
+    float top = .92 + .05 * (bn(p * 3.) - .5) + .03 * (bn(p * 17.) - .5), lost = bf(p * vec2(.75, 1.15) + 47.) + .16 * (mid - .5) + .05 * (bn(p * 26.) - .5) + .10 * smoothstep(.35, .95, p.y);
+    float on = min(top - p.y, (.545 - lost) * .8), pl = smoothstep(0., .006 + fwidth(p.y), on); vec4 ca = texture2D(tCa, p / 2.6), cb = texture2D(tCb, p / 2.6);
+    c *= 1. - .45 * smoothstep(-.035, 0., on) * (1. - pl); c = mix(c, ca.rgb * ca.rgb * (.66 + .4 * wide), pl); nn = mix(nn, cb.xy * 2. - 1., pl); bR = mix(bR, cb.z, pl);
+  }
+  // 墙根返潮长青苔，墙头流下来的水渍
+  float damp = smoothstep(.62, .0, p.y + .55 * (mid - .5)), run = smoothstep(.50, .78, bf(vec2(p.x * 3.1, p.y * .35))) * smoothstep(.6, 2.6, p.y);
+  c *= 1. - .55 * damp - .42 * run; c = mix(c, vec3(.045, .060, .022) * (.6 + mid), damp * smoothstep(.45, .70, bf(p * 5. + 9.)) * .75); bR -= .22 * damp;
+  diffuseColor.rgb = c; bN = (t * nn.x + b * nn.y) * smoothstep(26., 6., length(vViewPosition));
 }`,
       )
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(bR, .3, 1.);')
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-{
-  vec2 p = bUV(); float h0 = gB * .0028 + bn(p * 70.) * .0014;
-  vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
-  vec3 r1 = cross(dy, normal), r2 = cross(normal, dx); float det = dot(dx, r1);
-  vec3 gr = sign(det) * (dFdx(h0) * r1 + dFdy(h0) * r2);
-  normal = normalize(abs(det) * normal - gr * smoothstep(9., 2., length(vViewPosition)));
-}`,
+{ vec3 dx = dFdx(vB), dy = dFdy(vB), vx = dFdx(-vViewPosition), vy = dFdy(-vViewPosition); float a = dot(dx, dx), b = dot(dx, dy), c = dot(dy, dy), k = a * c - b * b;
+  if (k > 1e-20) { float u = dot(bN, dx), v = dot(bN, dy); normal = normalize(normal + (vx * (u * c - v * b) + vy * (v * a - u * b)) / k); } }`,
       );
   };
   m.customProgramCacheKey = () => 'brick-' + rest;

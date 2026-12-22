@@ -530,8 +530,8 @@ export const OVERLAYS: OverlayDef[] = (() => {
   add('grille', 'front', roundRect(-0.4, 0.56, 0.4, 0.69, 0.03), 'black');
   add('intake', 'front', roundRect(-0.5, 0.25, 0.5, 0.4, 0.04), 'black');
   for (const y of [0.592, 0.625, 0.658]) add('slat', 'front', roundRect(-0.375, y - 0.005, 0.375, y + 0.005, 0.004), 'chrome', 0.007);
-  add('plateF', 'front', roundRect(-0.22, 0.42, 0.22, 0.53, 0.01), 'plate', 0.008);
-  add('plateR', 'rear', roundRect(-0.22, 0.72, 0.22, 0.83, 0.01), 'plate', 0.006);
+  add('plateF', 'front', roundRect(-0.22, 0.405, 0.22, 0.545, 0.01), 'plate', 0.008);
+  add('plateR', 'rear', roundRect(-0.22, 0.7, 0.22, 0.84, 0.01), 'plate', 0.006);
   add('trimR', 'rear', roundRect(-0.42, 0.845, 0.42, 0.86, 0.006), 'chrome', 0.006);
   add('diffuser', 'rear', roundRect(-0.56, 0.245, 0.56, 0.34, 0.03), 'black');
   for (const m of [1, -1] as const) {

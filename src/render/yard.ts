@@ -1,17 +1,22 @@
 /** 第二场的布景：夜里的窄院子。三面砖墙，一盏旧路灯，院口通着一条街。 */
 import * as THREE from 'three';
+import nightUrl from '../assets/night.exr?inline';
 import { YARD } from '../story';
+import { surface } from './bake';
 import { brickMaterial } from './brick';
+import { PANORAMA, panorama } from './hdri';
+import { REFLECT, type Look } from './post';
 import { at, box, merge, rodY, bar, rodZ } from './shapes';
 import type { GroundUniforms } from './stage';
 import { HEADLAMP } from './tankView';
+import { plant } from './trees';
 
 const NOISE = /* glsl */ `
 float h21(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
 float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }
 float f2(vec2 p){ return .5*n2(p)+.25*n2(p*2.03+3.1)+.125*n2(p*4.1+7.7)+.0625*n2(p*8.3+1.3); }
 `;
-const HAZE = new THREE.Color(0.012, 0.014, 0.019);
+const HAZE = new THREE.Color(0.017, 0.019, 0.024);
 
 /** 会照亮灰尘的灯，交给粒子着色器用 */
 export interface DustLight {
@@ -22,7 +27,9 @@ export interface DustLight {
 
 export class Yard {
   readonly scene = new THREE.Scene();
-  readonly exposure = 1.3;
+  readonly look: Look = { exposure: 1.55, bloom: 0.06, dust: 0.022, contrast: 1.12, saturation: 1.08, gain: 1.1, grain: 0.018, vignette: 0.32, tint: [0.95, 1, 1.1], reflect: true, mud: 0.6 };
+  /** 会在空气里照出光束的灯，带影子的在前 */
+  readonly beams: THREE.SpotLight[] = [];
   readonly ground: GroundUniforms = {
     uTank: { value: new THREE.Vector4(0, 0, 1, 0) },
     uCars: { value: [0, 1, 2].map(() => new THREE.Vector4(0, 0, 0, -1)) },
@@ -30,7 +37,6 @@ export class Yard {
   /** 坦克大灯，挂在坦克上 */
   readonly rig = new THREE.Group();
   private heads: THREE.SpotLight[] = [];
-  private beams: THREE.Mesh[] = [];
   private flares: THREE.Sprite[] = [];
   /** 防盗指示灯：车里唯一亮着的东西 */
   readonly led = sprite(0xff1408);
@@ -56,12 +62,14 @@ export class Yard {
         depthWrite: false,
         fog: false,
         vertexShader: 'varying vec3 d; void main(){ d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }',
-        fragmentShader: `varying vec3 d; ${NOISE}
+        uniforms: { tSky: { value: panorama(nightUrl, 1.5) } },
+        fragmentShader: `varying vec3 d; uniform sampler2D tSky; ${NOISE} ${PANORAMA}
 void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h + .16);
-  float k = f2(q * 1.1 + f2(q * 2.3) * .6);
-  // 远处城市把云底映成一点暗橙
-  vec3 c = mix(vec3(.030, .024, .020), vec3(.007, .010, .018), smoothstep(.0, .5, h));
-  c += vec3(.020, .017, .016) * smoothstep(.42, .75, k) * smoothstep(1., .1, h);
+  // 实拍的黄昏后天空压暗当底，上面几层被城市灯光映亮的云
+  vec3 c = pano(tSky, normalize(vec3(v.x, max(v.y, .16), v.z)), .1) * vec3(.20, .21, .25);
+  float k = f2(q * 1.1 + f2(q * 2.3) * .6), m = smoothstep(.36, .72, k) * smoothstep(1., .1, h);
+  c = mix(c, vec3(.050, .044, .041) * (.45 + .9 * k), m * .7);
+  c += vec3(.055, .038, .024) * exp(-h * 7.) * (.6 + .5 * k);
   gl_FragColor = vec4(c, 1.);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -70,21 +78,14 @@ void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h +
     );
     sky.renderOrder = -10;
     scene.add(sky);
-    const env = new THREE.Scene();
-    env.add(new THREE.Mesh(sky.geometry, sky.material));
-    const pm = new THREE.PMREMGenerator(renderer);
-    scene.environment = pm.fromScene(env, 0.02, 0.1, 1000).texture;
-    pm.dispose();
-    scene.environmentIntensity = 1.5;
-    scene.add(new THREE.HemisphereLight(0x5a6c8c, 0x1a1512, 0.2));
 
     // 院子里的旧路灯，在车的侧后方，把车和地面照出个轮廓
-    this.lamp = new THREE.SpotLight(0xffb46a, 30, 16, 0.95, 0.75, 1.7);
+    this.lamp = new THREE.SpotLight(0xffd6ab, 46, 18, 1.05, 0.8, 1.7);
     this.lamp.position.set(-1.6, 3.7, YARD.right - 0.75);
     this.lamp.target.position.set(-3.6, 0, 0.2);
     if (!lite) this.cast(this.lamp, shadow / 2, 12);
     scene.add(this.lamp, this.lamp.target);
-    this.bulb = new THREE.MeshStandardMaterial({ color: 0x302010, emissive: 0xffb060, emissiveIntensity: 9 });
+    this.bulb = new THREE.MeshStandardMaterial({ color: 0x302010, emissive: 0xffc078, emissiveIntensity: 9 });
     const dark = new THREE.MeshStandardMaterial({ color: 0x17191a, roughness: 0.6, metalness: 0.6 });
     const lx = this.lamp.position.x,
       lz = this.lamp.position.z;
@@ -101,6 +102,8 @@ void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h +
     this.back.target.position.set(0, 0, -0.4);
     if (!lite) this.cast(this.back, shadow / 2, 30);
     scene.add(this.back, this.back.target);
+    // 夜空的冷光从上面罩下来，朝上的面才看得出轮廓
+    scene.add(new THREE.HemisphereLight(0x8fa6cc, 0x2a2420, 0.55));
     // 街上远处的光，只够看出院口
     const street = new THREE.PointLight(0x7f9ccc, 26, 26, 1.5);
     street.position.set(-22, 4.6, 13);
@@ -108,32 +111,41 @@ void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h +
 
     // 坦克大灯
     for (const s of [-1, 1]) {
-      const l = new THREE.SpotLight(0xffe0ae, 0, 60, 0.36, 0.55, 1.25);
+      const l = new THREE.SpotLight(0xfff0dc, 0, 60, 0.36, 0.7, 1.25);
       l.position.set(HEADLAMP.x + 0.1, HEADLAMP.y, s * HEADLAMP.z);
       l.target.position.set(HEADLAMP.x + 10, 0.55, s * HEADLAMP.z);
       this.cast(l, shadow / 2, 30, 0.35);
-      const beam = new THREE.Mesh(new THREE.ConeGeometry(3.0, 9, 40, 1, true).translate(0, -4.5, 0).rotateZ(Math.PI / 2), beamMaterial(0xffe0ae));
-      beam.position.copy(l.position);
-      beam.rotation.z = -0.07;
-      beam.renderOrder = 4;
       const flare = sprite(0xffe6c0);
       flare.position.copy(l.position).x += 0.06;
       flare.renderOrder = 6;
       this.heads.push(l);
-      this.beams.push(beam);
       this.flares.push(flare);
-      this.rig.add(l, l.target, beam, flare);
+      this.rig.add(l, l.target, flare);
     }
     for (let i = 0; i < 2; i++) {
       const l = new THREE.SpotLight(0xfff0d2, 0, 34, 0.42, 0.7, 1.35);
       this.carHeads.push(l);
       scene.add(l, l.target);
     }
+    this.beams.push(...this.heads, this.back, this.lamp, ...this.carHeads);
     this.led.scale.setScalar(0.05);
     scene.add(this.blinker, this.dome, this.led, this.spark);
 
     this.addGround();
     this.addWalls(dark);
+    this.addBlocks();
+    this.addLitter(lite);
+    const rnd = random(11);
+    plant(scene, [[7.6, -0.1, -5.4, 0.78], [-5.2, -0.1, -10.6, 0.95], [9.5, -0.1, 7.8, 0.9]], lite ? 2 : 3, lite ? 90 : 230, rnd);
+
+    // 环境光就从院子当中往四周拍一圈：被路灯照亮的砖墙、地面、天空都算在里面
+    const pm = new THREE.PMREMGenerator(renderer);
+    const shadows = renderer.shadowMap.enabled;
+    renderer.shadowMap.enabled = false;
+    scene.environment = pm.fromScene(scene, 0, 0.1, 1000, { size: 256, position: new THREE.Vector3(-3.4, 1.3, -1.6) }).texture;
+    renderer.shadowMap.enabled = shadows;
+    pm.dispose();
+    scene.environmentIntensity = 2.6;
   }
 
   private cast(l: THREE.SpotLight, size: number, far: number, near = 0.2) {
@@ -155,7 +167,7 @@ void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h +
   update(cam: THREE.Camera, time: number, power: number, open: number) {
     // 旧灯泡接触不良
     const f = Math.sin(time * 1.3) + Math.sin(time * 3.7 + 1) > 1.72 ? 0.35 + 0.5 * Math.random() : 1;
-    this.lamp.intensity = 30 * f;
+    this.lamp.intensity = 46 * f;
     this.bulb.emissiveIntensity = 9 * f;
     this.back.intensity = 62 * open;
     this.back.shadow.autoUpdate = open > 0;
@@ -171,7 +183,7 @@ void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h +
       const d = this.dust[i];
       d.pos.copy(p);
       d.dir.copy(q).sub(p).normalize();
-      d.color.set(0xffe0ae).multiplyScalar(power * 5);
+      d.color.set(0xfff0dc).multiplyScalar(power * 5);
       // 正对着灯看才刺眼
       const to = c.clone().sub(p);
       const dist = to.length();
@@ -179,9 +191,6 @@ void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h +
       const s = power * (0.35 + 5.2 * face ** 8) * Math.min(1, 0.25 + dist / 10);
       this.flares[i].scale.setScalar(Math.max(0.001, s));
       this.flares[i].material.opacity = Math.min(1, 0.35 + face ** 6);
-      const u = (this.beams[i].material as THREE.ShaderMaterial).uniforms;
-      u.uK.value = power * 0.04 * (1 - 0.75 * face ** 24);
-      u.uT.value = time;
     });
     const d = this.dust[2];
     // 墙塌以后，灰尘主要是被墙后的光照亮的
@@ -189,48 +198,54 @@ void main(){ vec3 v = normalize(d); float h = max(v.y, 0.); vec2 q = v.xz / (h +
     d.pos.copy(by.position);
     d.dir.copy(by.target.position).sub(d.pos).normalize();
     if (by === this.back) d.color.set(0xa9c4ff).multiplyScalar(11 * open);
-    else d.color.set(0xffa552).multiplyScalar(1.1 * f);
+    else d.color.set(0xffd6ab).multiplyScalar(1.1 * f);
   }
 
   private addGround() {
     const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+    const as = surface('asphalt'),
+      mu = surface('mud'),
+      co = surface('concrete');
     m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, this.ground);
+      Object.assign(s.uniforms, this.ground, { tAa: { value: as.a }, tAb: { value: as.b }, tMa: { value: mu.a }, tMb: { value: mu.b }, tCa: { value: co.a }, tCb: { value: co.b } });
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(position,1.)).xz;');
       s.fragmentShader = s.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
-varying vec2 vW; uniform vec4 uTank; uniform vec4 uCars[3]; ${NOISE}
+varying vec2 vW; uniform vec4 uTank; uniform vec4 uCars[3]; uniform sampler2D tAa, tAb, tMa, tMb, tCa, tCb; ${NOISE}
 float boxAO(vec2 p, vec2 h, float s){ vec2 d = abs(p) - h; float o = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); return 1.0 - smoothstep(-s * 0.7, s, o); }
-float gWet, gH;
-float hgt(vec2 p){ return n2(p * 24.) * .5 + n2(p * 61.) * .5; }`,
+vec2 gN; float gR; ${REFLECT}`,
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
 {
   vec2 p = vW; float px = fwidth(p.x) + fwidth(p.y);
-  float big = f2(p * .42), mid = f2(p * 2.3 + 4.), fine = mix(n2(p * 70.), .5, smoothstep(.01, .06, px));
-  vec3 c = vec3(.075, .072, .068) * (.65 + .55 * big + .3 * mid) * (.8 + .4 * fine);
-  // 补过的沥青和裂缝
-  vec2 g = p * .27 + .35 * vec2(n2(p * .7), n2(p * .7 + 9.)); float cr = abs(n2(g * 3.1) - .5);
-  c *= 1. - .55 * (1. - smoothstep(.0, .012 + px * .4, cr));
-  c = mix(c, vec3(.045, .040, .034), smoothstep(.55, .75, f2(p * .9 + 31.)) * .6);
-  gWet = smoothstep(.50, .545, f2(p * .33 + 11.) + .10 * (mid - .5));
-  float damp = smoothstep(.40, .56, f2(p * .33 + 11.) + .12 * (mid - .5));
-  c *= mix(1., .48, damp);
-  gH = fine;
+  float big = f2(p * .42), mid = f2(p * 2.3 + 4.), low = f2(p * .33 + 11.);
+  // 两张不同角度、不同大小的沥青叠着用，看不出重复
+  vec2 q = mat2(.8, .6, -.6, .8) * p; vec4 a = texture2D(tAa, p / 1.6), a2 = texture2D(tAa, q / 2.35), b = texture2D(tAb, p / 1.6), b2 = texture2D(tAb, q / 2.35);
+  float w = smoothstep(.42, .58, f2(p * 1.1 + 3.)); vec3 c = mix(a.rgb * a.rgb, a2.rgb * a2.rgb, w) * (.75 + .75 * big); vec2 nn = mix(b.xy, b2.xy, w) * 2. - 1.; float rough = mix(b.z, b2.z, w), hgt = mix(b.w, b2.w, w);
+  // 后补的一块颜色更深更平；龟裂和长裂缝
+  vec2 pd = abs(p - vec2(-6.3, -3.2)) - vec2(1.55, .95) + .10 * (n2(p * 3.) - .5); float patchy = smoothstep(.02, -.02, max(pd.x, pd.y)), seam = smoothstep(.05, .0, abs(max(pd.x, pd.y)));
+  c = mix(c, c * .50 + .004, patchy); nn *= 1. - .5 * patchy; c *= 1. - .6 * seam;
+  vec2 g = p * .27 + .35 * vec2(n2(p * .7), n2(p * .7 + 9.)); float cr = abs(n2(g * 3.1) - .5), crack = (1. - smoothstep(.0, .010 + px * .4, cr)) * (1. - patchy) * smoothstep(.35, .5, n2(p * .6 + 40.)); c *= 1. - .8 * crack; hgt -= .5 * crack;
+  // 墙根一圈水泥散水
+  float strip = min(min(p.y - (${YARD.left.toFixed(2)}), ${YARD.right.toFixed(2)} - p.y), ${YARD.wall.toFixed(2)} - p.x); float inside = step(${YARD.mouth.toFixed(1)}, p.x) * step(p.x, ${(YARD.wall + 0.3).toFixed(2)});
+  float con = smoothstep(.012, -.012, strip - .52 + .05 * (n2(p * 5.) - .5)) * inside; vec4 ca = texture2D(tCa, p / 2.4), cb = texture2D(tCb, p / 2.4);
+  c = mix(c, ca.rgb * ca.rgb * .62, con); nn = mix(nn, cb.xy * 2. - 1., con); rough = mix(rough, cb.z, con); hgt = mix(hgt, .8, con); c *= 1. - .55 * smoothstep(.03, .0, abs(strip - .53)) * inside;
+  // 踩进来的干泥
+  vec4 d = texture2D(tMa, p / 1.9), db = texture2D(tMb, p / 1.9); float dirt = smoothstep(.42, .90, f2(p * .9 + 31.) + .55 * (d.a - .4) + .25 * smoothstep(.9, .3, strip) * inside); c = mix(c, d.rgb * d.rgb * .55, dirt * .7); nn = mix(nn, db.xy * 2. - 1., dirt * .7); rough = mix(rough, .92, dirt);
+  // 积水：低洼处先湿，再连成水面；石子尖露在水外
+  float level = low + .10 * (mid - .5) - .10 * con; float damp = smoothstep(.36, .54, level), wet = smoothstep(.500, .535, level - .05 * (hgt - .4));
+  c *= mix(1., .42, damp); rough = mix(rough, .42 - .10 * mid, damp * .85); nn *= mix(1., .55, damp);
+  gR = mix(rough, .035, wet); gN = nn * (1. - wet) * smoothstep(24., 5., length(vViewPosition)); c = mix(c, c * .55 + vec3(.0012, .0011, .0009), wet);
   diffuseColor.rgb = c;
 }`,
         )
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(.82 - .12 * gH, .045, gWet);')
-        .replace(
-          '#include <normal_fragment_maps>',
-          `#include <normal_fragment_maps>
-{ float e = .012; float a0 = hgt(vW); vec3 dN = vec3(hgt(vW + vec2(e, 0.)) - a0, 0., hgt(vW + vec2(0., e)) - a0) / e * .012 * (1. - gWet) * smoothstep(14., 3., length(vViewPosition));
-  normal = normalize(normal - (viewMatrix * vec4(dN, 0.)).xyz); }`,
-        )
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = gR;')
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal + (viewMatrix * vec4(gN.x, 0., gN.y, 0.)).xyz * .8);')
+        .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n{ vec4 rf = ppReflect(-vViewPosition, geometryNormal, material.roughness); radiance = mix(radiance, rf.rgb, rf.a); }')
         .replace(
           '#include <aomap_fragment>',
           `{
@@ -301,49 +316,107 @@ float hgt(vec2 p){ return n2(p * 24.) * .5 + n2(p * 61.) * .5; }`,
     const j = new THREE.Mesh(merge(junk), dark);
     bins.castShadow = bins.receiveShadow = j.castShadow = j.receiveShadow = true;
     this.scene.add(j, bins);
-
-    // 墙外楼房的黑影，零星几扇亮着的窗
-    const black = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.006, 0.007, 0.009), fog: false });
-    const lit = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.30, 0.20, 0.09), fog: false });
-    const b: THREE.BufferGeometry[] = [],
-      win: THREE.BufferGeometry[] = [];
-    let seed = 5;
-    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    for (let i = 0; i < 30; i++) {
-      const a = (i / 30) * Math.PI * 2 + rnd() * 0.1,
-        r = 62 + rnd() * 24,
-        h = 11 + rnd() * 17,
-        w0 = 11 + rnd() * 9;
-      const x = Math.cos(a) * r,
-        z = Math.sin(a) * r;
-      b.push(at(new THREE.BoxGeometry(w0, h, w0), x, h / 2, z, 0, -a, 0));
-      for (let k = 0; k < 7; k++)
-        if (rnd() < 0.2) win.push(at(new THREE.PlaneGeometry(0.9, 1.1), Math.cos(a) * (r - w0 / 2 - 0.1) - Math.sin(a) * (k - 3) * 1.6, h * (0.35 + rnd() * 0.5), Math.sin(a) * (r - w0 / 2 - 0.1) + Math.cos(a) * (k - 3) * 1.6, 0, -a - Math.PI / 2, 0));
-    }
-    this.scene.add(new THREE.Mesh(merge(b), black), new THREE.Mesh(merge(win), lit));
   }
-}
 
-const sprite = (color: number) => new THREE.Sprite(new THREE.SpriteMaterial({ map: glow(), color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false }));
-
-function beamMaterial(color: number) {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    uniforms: { uC: { value: new THREE.Color(color) }, uK: { value: 0 }, uT: { value: 0 } },
-    vertexShader: `varying vec3 vP, vN, vV; varying float vL;
-void main(){ vL = position.x / 9.0; vec4 w = modelMatrix * vec4(position, 1.); vP = w.xyz; vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
-    fragmentShader: `uniform vec3 uC; uniform float uK, uT; varying vec3 vP, vN, vV; varying float vL; ${NOISE}
-void main(){ float e = pow(abs(dot(normalize(vN), normalize(vV))), 3.2); float n = .55 + .9 * f2(vP.xz * 1.1 + vec2(uT * .16, vP.y * 1.7 - uT * .05));
-  float a = uK * e * n * pow(1. - clamp(vL, 0., 1.), 1.6) * smoothstep(0., .02, vL) / (.12 + vL * 1.6);
-  gl_FragColor = vec4(uC * a, 1.);
+  /** 墙外的居民楼：六七层的老楼，一格格窗户，零星亮着几盏灯 */
+  private addBlocks() {
+    const rnd = random(5);
+    const P: number[] = [],
+      F: number[] = [];
+    const face = (a: [number, number], b: [number, number], h: number, id: number) => {
+      const w = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      for (const [s, t] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) {
+        P.push(a[0] + (b[0] - a[0]) * s, t * h, a[1] + (b[1] - a[1]) * s);
+        F.push(s * w, t * h, id, h);
+      }
+    };
+    for (let i = 0; i < 26; i++) {
+      const a = (i / 26) * Math.PI * 2 + rnd() * 0.08,
+        far = i % 2;
+      const r = (far ? 74 : 46) + rnd() * 9,
+        h = 2.9 * (far ? 7 + Math.floor(rnd() * 9) : 5 + Math.floor(rnd() * 2)) + 1.1,
+        w = 3.3 * (3 + Math.floor(rnd() * 4)),
+        d = 5.5,
+        id = i + 1;
+      // 楼大体朝着院子，各自歪一点
+      const yaw = -a + (rnd() - 0.5) * 0.5,
+        c = Math.cos(yaw),
+        s = Math.sin(yaw);
+      const at2 = (u: number, v: number): [number, number] => [Math.cos(a) * r + u * c + v * s, Math.sin(a) * r - u * s + v * c];
+      const q = [at2(-d, -w), at2(-d, w), at2(d, w), at2(d, -w)];
+      for (let k = 0; k < 4; k++) face(q[k], q[(k + 1) % 4], h, id + k * 0.13);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('aF', new THREE.Float32BufferAttribute(F, 4));
+    const m = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      uniforms: { uHaze: { value: HAZE } },
+      vertexShader: 'attribute vec4 aF; flat varying vec4 vI; varying vec4 vF; varying float vD; void main(){ vF = vI = aF; vec4 p = modelViewMatrix * vec4(position, 1.); vD = length(p.xyz); gl_Position = projectionMatrix * p; }',
+      fragmentShader: `flat varying vec4 vI; varying vec4 vF; varying float vD; uniform vec3 uHaze; ${NOISE}
+float bx(vec2 p, vec2 h, float s){ vec2 d = abs(p) - h; return smoothstep(s, -s, max(d.x, d.y)); }
+void main(){
+  vec2 q = vF.xy, cell = vec2(3.3, 2.9), c = q / cell, i = floor(c), f = (fract(c) - .5) * cell; float id = vI.z, s = fwidth(q.x) + fwidth(q.y), H = vI.w;
+  float r = h21(i + id * 17.3), r2 = h21(i + id * 5.1 + 40.), r3 = h21(vec2(i.x, id) + 9.), body = step(q.y, H - 1.1);
+  vec3 wall = mix(vec3(.30, .265, .225), vec3(.25, .185, .150), step(.5, fract(id * 3.7))) * (.62 + .6 * f2(q * vec2(.5, .25) + id)); wall *= 1. - .35 * smoothstep(.45, .7, f2(vec2(q.x * 1.7, q.y * .12) + id * 3.));
+  // 天光从上面来，街灯从下面往上照
+  vec3 light = vec3(.045, .050, .066) + vec3(.16, .105, .055) * exp(-q.y * .16) * (.4 + .9 * n2(vec2(q.x * .09 + id, 3.)));
+  float slab = smoothstep(.10 + s, .10 - s, abs(f.y + cell.y * .5 - .06)), bal = step(.55, r3) * body; vec3 col = wall * light * (1. + .35 * slab);
+  vec2 wp = f - vec2(0., .12), wh = mix(vec2(.80, .72), vec2(1.45, .82), bal); float win = bx(wp, wh, s) * body, fr = win - bx(wp, wh - .06, s) * body; float mull = smoothstep(.035 + s, .035 - s, abs(abs(wp.x) - wh.x * .34)) * win;
+  col *= 1. - .5 * bx(wp - vec2(0., -wh.y - .16), vec2(wh.x, .16), .12) * body; // 窗台下的水渍
+  vec3 glass = vec3(.010, .013, .019) * (.6 + r) + vec3(.02, .018, .016) * smoothstep(-.2, .7, wp.y) * r2;
+  float on = step(.80, r) * (1. - .7 * step(.5, fract(id * 9.1)) * step(.9, r)); vec3 hue = r2 < .5 ? vec3(1., .70, .40) : r2 < .85 ? vec3(1., .88, .68) : vec3(.62, .80, 1.);
+  float fold = .75 + .25 * sin(wp.x * 38. + r * 9.), cur = step(abs(wp.x) - wh.x * (.25 + .6 * fract(r * 37.)), 0.); float room = mix(.30 + .55 * smoothstep(-.8, .8, wp.y), 1.15 * fold, 1. - cur);
+  glass = mix(glass, hue * room * (.28 + .5 * fract(r2 * 13.)), on);
+  col = mix(col, glass, win); col = mix(col, vec3(.16, .16, .165) * light, clamp(fr + mull, 0., 1.) * .8);
+  float ac = bx(f - vec2(1.22, -.85), vec2(.36, .26), s) * step(.52, fract(r * 71.)) * body * (1. - bal); col = mix(col, vec3(.30, .30, .29) * light * (.8 + .4 * smoothstep(-.3, .3, f.y + .85)), ac);
+  col = mix(uHaze * vec3(1.25, 1.1, 1.), col, exp(-vD * .0085)); gl_FragColor = vec4(col, 1.);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`,
-  });
+    });
+    this.scene.add(new THREE.Mesh(g, m));
+    // 横过院子上空的几根电线
+    const wire: THREE.BufferGeometry[] = [];
+    for (const [z0, z1, sag, y] of [[-15, 12, 0.9, 5.6], [-14.6, 12.4, 1.1, 5.4], [-15, 11, 0.7, 5.9]]) {
+      const pts = Array.from({ length: 9 }, (_, k) => new THREE.Vector3(-1.5 + k * 0.9 + (y - 5.6) * 2, y - sag * (1 - ((k - 4) / 4) ** 2), z0 + ((z1 - z0) * k) / 8));
+      wire.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, 0.012, 4).toNonIndexed());
+    }
+    this.scene.add(new THREE.Mesh(merge(wire), new THREE.MeshStandardMaterial({ color: 0x0a0a0b, roughness: 0.7 })));
+  }
+
+  /** 地上的零碎：落叶、碎砖渣、小石子，多半被风归拢到墙根 */
+  private addLitter(lite: boolean) {
+    const rnd = random(23),
+      n = lite ? 160 : 420;
+    const leafG = new THREE.BufferGeometry();
+    leafG.setAttribute('position', new THREE.Float32BufferAttribute([-0.035, 0.004, 0, 0, 0.012, -0.018, 0, 0.002, 0, -0.035, 0.004, 0, 0, 0.002, 0, 0, 0.012, 0.018, 0, 0.012, -0.018, 0.04, 0.010, 0, 0, 0.002, 0, 0, 0.002, 0, 0.04, 0.010, 0, 0, 0.012, 0.018], 3));
+    leafG.computeVertexNormals();
+    const stoneG = new THREE.IcosahedronGeometry(0.014, 0);
+    const m = new THREE.Matrix4(),
+      q = new THREE.Quaternion(),
+      col = new THREE.Color();
+    const lay = (g: THREE.BufferGeometry, count: number, mat: THREE.Material, paint: () => void, size: () => THREE.Vector3) => {
+      const o = new THREE.InstancedMesh(g, mat, count);
+      for (let i = 0; i < count; i++) {
+        const x = YARD.mouth + rnd() * (YARD.wall - YARD.mouth);
+        const near = 0.06 + 1.5 * rnd() ** 3;
+        const z = rnd() < 0.72 ? (rnd() < 0.5 ? YARD.left + near : YARD.right - near) : YARD.left + rnd() * (YARD.right - YARD.left);
+        q.setFromEuler(new THREE.Euler((rnd() - 0.5) * 0.4, rnd() * 6.28, (rnd() - 0.5) * 0.4));
+        o.setMatrixAt(i, m.compose(new THREE.Vector3(x, 0.004, z), q, size()));
+        paint();
+        o.setColorAt(i, col);
+      }
+      o.receiveShadow = true;
+      this.scene.add(o);
+    };
+    lay(leafG, n, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.7 }), () => col.setRGB(0.10 + rnd() * 0.12, 0.055 + rnd() * 0.07, 0.018 + rnd() * 0.02), () => new THREE.Vector3().setScalar(0.7 + rnd() * 0.8));
+    lay(stoneG, n, new THREE.MeshStandardMaterial({ roughness: 0.95 }), () => (rnd() < 0.35 ? col.setRGB(0.22, 0.09, 0.055) : col.setScalar(0.08 + rnd() * 0.12)), () => new THREE.Vector3(0.6 + rnd(), 0.5 + rnd() * 0.6, 0.6 + rnd()).multiplyScalar(0.5 + rnd() * 0.9));
+  }
 }
+
+const random = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const sprite = (color: number) => new THREE.Sprite(new THREE.SpriteMaterial({ map: glow(), color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false }));
 
 let glowTex: THREE.CanvasTexture | null = null;
 function glow() {

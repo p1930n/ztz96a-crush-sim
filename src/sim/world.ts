@@ -1,5 +1,5 @@
 /** 把坦克和若干辆车放进同一个世界，按固定子步推进，并收集给画面和声音用的事件。 */
-import { CAR, CLEAT, SUBSTEP } from '../spec';
+import { CAR, CLEAT, SUBSTEP, TRACKS, type TrackKind } from '../spec';
 import { buildCar, type CarBuild, type Placement } from './car';
 import { BlockContacts, buildWall, type WallBuild, type WallSpec } from './rubble';
 import { PAIR_EVERY, SoftBody, SoftBuilder } from './softbody';
@@ -14,6 +14,8 @@ export interface SceneConfig {
   wall?: WallSpec;
   /** 履带对地面的附着系数，不给就按干硬地面 */
   ground?: number;
+  /** 装哪种履带，不给就是全钢的 */
+  tracks?: TrackKind;
 }
 
 export type SimEvent =
@@ -99,21 +101,22 @@ export class World {
       for (let i = c0; i < c1; i++) if (b.clusters[i].nodes.length > b.clusters[c.frame].nodes.length) c.frame = i;
     }
     this.hRest0 = this.body.hR.slice();
-    this.cleats = this.bite();
+    this.cleats = this.bite(TRACKS[cfg.tracks ?? 'steel'].bite);
     this.tank = new Tank(cfg.tank.x, cfg.tank.z, cfg.tank.yaw);
     if (cfg.ground) this.tank.ground = cfg.ground;
+    if (cfg.tracks) this.tank.tracks = cfg.tracks;
     this.settle();
   }
 
   /** 外板和车身内部的钢板能被履带齿勾住；发动机勾不住但会刮出火星；玻璃、轮胎都不行 */
-  private bite(): Cleats {
+  private bite(k: number): Cleats {
     const { body } = this;
-    const c = new Cleats(body);
+    const c = new Cleats(body, k < 1);
     for (const { build } of this.cars) {
       for (const s of build.blocks) if (s.name === 'engine' || s.name === 'gearbox') for (const t of s.tris) for (const i of t) c.hold[i] = -1;
-      for (const s of build.sheets) for (const t of s.tris) for (const i of t) c.hold[i] = CLEAT.steel;
+      for (const s of build.sheets) for (const t of s.tris) for (const i of t) c.hold[i] = CLEAT.steel * k;
       for (const { def, range } of build.panels)
-        if (def.material === 'paint') c.hold.fill(def.name.startsWith('bumper') ? CLEAT.plastic : CLEAT.steel, range.n0, range.n1);
+        if (def.material === 'paint') c.hold.fill((def.name.startsWith('bumper') ? CLEAT.plastic : CLEAT.steel) * k, range.n0, range.n1);
     }
     return c;
   }

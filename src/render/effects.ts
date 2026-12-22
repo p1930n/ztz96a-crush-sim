@@ -1,6 +1,7 @@
 /** 碎玻璃、扬尘、排气、履带印和漏液。只影响画面，不参与受力。 */
 import * as THREE from 'three';
 import type { SimEvent } from '../sim/world';
+import { TRACKS, type TrackKind } from '../spec';
 import { SUN } from './stage';
 
 const MAX_SHARDS = 3600;
@@ -179,7 +180,7 @@ export class Effects {
   readonly group = new THREE.Group();
   readonly glass = new Grains(
     new THREE.BoxGeometry(1, 0.62, 0.8),
-    new THREE.MeshPhysicalMaterial({ color: 0xbfd6cf, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.72, envMapIntensity: 2.2, clearcoat: 1 }),
+    new THREE.MeshPhysicalMaterial({ color: 0x9fbdb2, roughness: 0.06, metalness: 0, transparent: true, opacity: 0.55, envMapIntensity: 1.6, clearcoat: 1 }),
     MAX_SHARDS,
     0.31,
   );
@@ -199,6 +200,8 @@ export class Effects {
   private nPuff = 0;
 
   private marks: THREE.Mesh;
+  /** 印子的花纹：节距、是不是胶块 */
+  private readonly tread = { uPitch: { value: 0.137 }, uPad: { value: 0 } };
   private mHead = 0;
   private mLast: ([number, number, number, number, number] | null)[] = [null, null];
   /** 每个负重轮上一段搓痕的终点 x z、方向 x z、累计长度 */
@@ -206,7 +209,8 @@ export class Effects {
 
   private leaks: { mesh: THREE.Mesh; amount: { value: number }; on: boolean }[] = [];
 
-  constructor() {
+  /** @param depth 后期管线里上一帧的深度，让扬尘和物体柔和地相接 */
+  constructor(depth: Record<string, THREE.IUniform>) {
     this.group.add(this.glass.mesh, this.brick.mesh, this.sparks.mesh);
 
     const pg = new THREE.BufferGeometry();
@@ -219,23 +223,31 @@ export class Effects {
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
-        uniforms: { uH: { value: 800 }, uSun: { value: SUN }, ...this.light },
-        vertexShader: `attribute vec4 life; uniform float uH, uAmb; uniform vec3 uLP[3], uLD[3], uLC[3]; varying vec4 vL; varying float vSeed; varying vec3 vI;
-void main(){ vL = life; vI = vec3(uAmb);
-  for (int i = 0; i < 3; i++) { vec3 r = position - uLP[i]; float d = length(r); vI += uLC[i] * smoothstep(0.90, 0.97, dot(r / d, uLD[i])) / (1.0 + 0.16 * d * d); } vSeed = fract(position.x * 3.17 + life.y * 7.3 + life.z * 13.7); float t = life.x / life.y;
-  vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p;
-  float s = life.z * (1.0 + 3.2 * sqrt(clamp(t, 0.0, 1.0)));
+        uniforms: { uH: { value: 800 }, uSun: { value: SUN }, ...this.light, ...depth },
+        vertexShader: `attribute vec4 life; uniform float uH, uAmb; uniform vec3 uSun, uLP[3], uLD[3], uLC[3]; varying vec4 vL; varying float vSeed; varying vec3 vI, vP, vS; varying float vR;
+void main(){ vL = life; vI = vec3(0.0); vS = (viewMatrix * vec4(uSun, 0.0)).xyz;
+  for (int i = 0; i < 3; i++) { vec3 r = position - uLP[i]; float d = length(r); vI += uLC[i] * smoothstep(0.90, 0.97, dot(r / d, uLD[i])) / (1.0 + 0.16 * d * d); } vSeed = fract(life.y * 7.3 + life.z * 13.7); float t = life.x / life.y;
+  vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p; vP = p.xyz;
+  float s = life.z * (1.0 + 3.6 * sqrt(clamp(t, 0.0, 1.0))); vR = s * 0.5;
   gl_PointSize = t < 1.0 ? min(700.0, s * uH * projectionMatrix[1][1] / max(0.4, -p.z)) : 0.0; if (t >= 1.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }`,
-        fragmentShader: `varying vec4 vL; varying float vSeed; varying vec3 vI;
+        fragmentShader: `varying vec4 vL; varying float vSeed; varying vec3 vI, vP, vS; varying float vR; uniform float uAmb; uniform sampler2D ppAO; uniform mat4 ppFrom, ppProj; uniform vec4 ppInfo;
 float h(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
 float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
+float puff(vec2 q, float t){ vec2 o = vec2(vSeed * 47.0, vSeed * 91.0 + t * 0.7); vec2 w = q + 0.45 * vec2(n(q * 1.7 + o), n(q * 1.7 + o + 7.0)) - 0.22; return n(w * 2.0 + o) * 0.50 + n(w * 4.3 + o) * 0.28 + n(w * 9.0 + o) * 0.14 + n(w * 19.0 + o) * 0.08; }
 void main(){ vec2 q = gl_PointCoord * 2.0 - 1.0; float r = length(q); if (r > 1.0) discard;
-  float t = vL.x / vL.y; float k = n(q * 2.2 + vSeed * 40.0) * 0.6 + n(q * 5.0 + vSeed * 90.0) * 0.4;
-  float a = smoothstep(1.0, 0.15, r + (k - 0.5) * 0.7) * (1.0 - t) * smoothstep(0.0, 0.08, t);
-  vec3 dust = vec3(0.56, 0.47, 0.36), smoke = vec3(0.10, 0.10, 0.11);
-  vec3 c = vL.w > 1.5 ? vec3(0.50, 0.36, 0.29) : mix(dust, smoke, step(0.5, vL.w));
-  c *= (0.78 + 0.35 * k + 0.18 * -q.y) * vI;
-  gl_FragColor = vec4(c, a * (vL.w > 1.5 ? 0.34 : mix(0.23, 0.30, step(0.5, vL.w))));
+  float t = vL.x / vL.y, k = puff(q, t);
+  // 边缘一丝丝化开；越老越稀
+  float a = smoothstep(0.10 + 0.25 * t, 0.62 + 0.20 * t, (1.0 - r * r) * 0.62 + (k - 0.5) * 1.15) * pow(1.0 - t, 1.3) * smoothstep(0.0, 0.10, t);
+  // 碰到车身和地面处淡出，不切出一条硬边
+  if (ppInfo.z > 0.0) { vec3 v = (ppFrom * vec4(vP + vec3(q.x, -q.y, 0.0) * vR, 1.0)).xyz; vec4 c = ppProj * vec4(v, 1.0); vec2 uv = c.xy / c.w * 0.5 + 0.5;
+    if (min(uv.x, uv.y) > 0.0 && max(uv.x, uv.y) < 1.0) a *= smoothstep(-0.05, 0.25 + 0.7 * vR, textureLod(ppAO, uv, 0.0).g + v.z); }
+  a *= smoothstep(0.3, 1.6, -vP.z);
+  // 鼓起来的一团一团：借噪声的坡度当朝向，朝太阳的一面亮
+  float e = 0.06; vec3 N = normalize(vec3(q.x, -q.y, 0.0) * 0.9 + vec3(k - puff(q + vec2(e, 0.0), t), puff(q + vec2(0.0, e), t) - k, 0.0) * 9.0 + vec3(0.0, 0.0, 0.9)); float lit = 0.62 + 0.55 * dot(N, vS);
+  vec3 dust = vec3(0.50, 0.425, 0.335), smoke = vec3(0.085, 0.085, 0.092);
+  vec3 c = vL.w > 1.5 ? vec3(0.46, 0.35, 0.29) : mix(dust, smoke, step(0.5, vL.w));
+  c *= uAmb * lit + vI * (0.65 + 0.6 * k);
+  gl_FragColor = vec4(c, a * (vL.w > 1.5 ? 0.42 : mix(0.30, 0.42, step(0.5, vL.w))));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`,
@@ -260,22 +272,27 @@ void main(){ vec2 q = gl_PointCoord * 2.0 - 1.0; float r = length(q); if (r > 1.
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
+        uniforms: this.tread,
         vertexShader: 'varying vec2 u; void main(){ u = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }',
-        fragmentShader: `varying vec2 u;
+        fragmentShader: `varying vec2 u; uniform float uPitch, uPad;
 float h(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
 float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
 void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不匀
     float e = smoothstep(1.0, 0.2, abs(u.x * 2.0 - 5.0));
     float s = n(vec2(u.x * 26.0, u.y * 0.7)) * 0.65 + n(vec2(u.x * 7.0, u.y * 0.35 + 9.0)) * 0.6;
-    gl_FragColor = vec4(vec3(0.035, 0.030, 0.026), e * 0.34 * smoothstep(0.25, 0.95, s));
+    gl_FragColor = vec4(vec3(0.0), e * 0.40 * smoothstep(0.25, 0.95, s));
     #include <colorspace_fragment>
     return; }
-  float x = abs(u.x * 2.0 - 1.0); float y = fract(u.y / 0.138);
-  float bar = smoothstep(0.08, 0.16, y) * smoothstep(0.62, 0.5, y);
+  float x = abs(u.x * 2.0 - 1.0); float y = fract(u.y / uPitch) - 0.5;
+  // 全钢：一道粗筋、一道细筋，中间几条短筋；挂胶：左右两块方胶，中间和块与块之间空着
+  float k = abs(fract((u.x - 0.5) * 5.2 + 0.5) - 0.5);
+  float steel = max(max(smoothstep(0.11, 0.07, abs(y - 0.2)), 0.7 * smoothstep(0.08, 0.05, abs(y + 0.25))), 0.6 * smoothstep(0.05, 0.03, k) * step(-0.25, y) * step(y, 0.2));
+  float block = smoothstep(0.38, 0.33, abs(y)) * smoothstep(0.045, 0.07, x) * smoothstep(0.86, 0.83, x);
+  float bar = mix(steel, block, uPad);
   float pad = smoothstep(1.0, 0.94, x);
-  bar = mix(bar, 0.45, smoothstep(0.012, 0.05, fwidth(u.y)));
-  float a = pad * (0.36 + 0.07 * bar) * (0.45 + 0.75 * n(vec2(u.x * 5.0, u.y * 3.0)));
-  gl_FragColor = vec4(vec3(0.035, 0.030, 0.026), a * 0.75);
+  bar = mix(bar, mix(0.4, 0.55, uPad), smoothstep(0.012, 0.05, fwidth(u.y)));
+  float a = pad * (0.16 + 0.34 * bar) * (0.45 + 0.75 * n(vec2(u.x * 5.0, u.y * 3.0)));
+  gl_FragColor = vec4(vec3(0.0), a * 0.72); // 只压暗，不带自己的颜色，白天夜里都对
   #include <colorspace_fragment>
 }`,
       }),
@@ -283,6 +300,11 @@ void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不�
     this.marks.frustumCulled = false;
     this.marks.renderOrder = 1;
     this.group.add(this.marks);
+  }
+
+  setTracks(k: TrackKind) {
+    this.tread.uPitch.value = TRACKS[k].pitch;
+    this.tread.uPad.value = k === 'rubber' ? 1 : 0;
   }
 
   reset() {
@@ -314,7 +336,7 @@ void main(){ if (u.x > 1.5) { // 横向搓痕：没有履带齿纹，浓淡不�
       }
       const p = [0, 1, 2].map((c) => pos[3 * t[0] + c] * (1 - a - b) + pos[3 * t[1] + c] * a + pos[3 * t[2] + c] * b);
       const v = [0, 1, 2].map((c) => push.getComponent(c) * (0.2 + Math.random()) + (Math.random() - 0.5) * 1.3);
-      this.glass.add(p[0], p[1], p[2], v[0], v[1], v[2], 0.006 + Math.random() ** 2 * 0.012);
+      this.glass.add(p[0], p[1], p[2], v[0], v[1], v[2], 0.0045 + Math.random() ** 2 * 0.0085);
     }
   }
 

@@ -5,6 +5,9 @@ import { Night, YARD_BOX, type View } from './night';
 import { yardConfig } from './story';
 import { carTemplate, CarView, type CarTemplate } from './render/carView';
 import { Effects } from './render/effects';
+import { setupBake } from './render/bake';
+import { Governor } from './render/governor';
+import { Post } from './render/post';
 import { Stage } from './render/stage';
 import { TankView } from './render/tankView';
 import { SimClient } from './sim/client';
@@ -13,7 +16,7 @@ import { Autopilot, type Plan } from './sim/autopilot';
 import type { DriveInput } from './sim/tank';
 import type { SceneConfig } from './sim/world';
 import type { Placement } from './sim/car';
-import { CAR, G, TANK, WHEEL_X } from './spec';
+import { CAR, G, TANK, WHEEL_X, type TrackKind } from './spec';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('view');
@@ -55,13 +58,14 @@ const state = {
   offset: 0,
   paint: 0,
   plan: 'pass' as Plan,
+  tracks: 'steel' as TrackKind,
   auto: null as Autopilot | null,
   manual: false,
 };
 
 const renderer = (() => {
   try {
-    return new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    return new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   } catch {
     $('fatal').hidden = false;
     $('fatal').textContent = '这个浏览器没有开启 WebGL2，画面显示不出来。换一个新版浏览器，或打开硬件加速再试。';
@@ -71,10 +75,12 @@ const renderer = (() => {
 renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY.dpr));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.82;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.info.autoReset = false;
+const post = new Post(renderer, coarse);
 
-const stage = new Stage(renderer, QUALITY.shadow);
+setupBake(renderer, coarse ? 512 : 1024);
+const stage = new Stage(renderer, QUALITY.shadow, coarse);
 const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 1500);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
@@ -82,7 +88,7 @@ controls.maxPolarAngle = Math.PI * 0.497;
 controls.minDistance = 2.2;
 controls.maxDistance = 45;
 const tank = new TankView();
-const fx = new Effects();
+const fx = new Effects(post.shared);
 stage.scene.add(tank.group, fx.group);
 const sound = new Sound();
 const sim = new SimClient();
@@ -175,9 +181,10 @@ function templateFor(spacing: number): CarTemplate {
 }
 /** 换场地：坦克和粒子搬过去，曝光跟着换 */
 function moveTo(v: Venue) {
+  tank.setTracks(state.tracks);
+  fx.setTracks(state.tracks);
   const scene = v === 'yard' ? (night ??= new Night(renderer, QUALITY.shadow, coarse)).yard.scene : stage.scene;
   scene.add(tank.group, fx.group);
-  renderer.toneMappingExposure = v === 'yard' ? night!.yard.exposure : 0.82;
   if (v === 'range') {
     night?.yard.rig.removeFromParent();
     tank.lamp.emissiveIntensity = 0;
@@ -193,7 +200,7 @@ async function rebuildYard(id: number) {
   moveTo('yard');
   template = templateFor(YARD_SPACING);
   places = yardConfig(YARD_SPACING).cars;
-  const first = await sim.init(yardConfig(YARD_SPACING));
+  const first = await sim.init({ ...yardConfig(YARD_SPACING), tracks: state.tracks });
   if (id !== building) return;
   clearCars();
   cars = [new CarView(template, 0x10161d)];
@@ -206,8 +213,9 @@ async function rebuildYard(id: number) {
   apply(first, 0);
   night!.update(0, camera, cars[0], tank, fx);
   // 着色器先编译好，开演时才不卡
-  renderer.compile(night!.yard.scene, camera);
-  renderer.render(night!.yard.scene, camera);
+  post.adopt(night!.yard.scene);
+  post.compile(night!.yard.scene, camera);
+  post.render(night!.yard.scene, camera, night!.yard.look, 0, night!.yard.beams);
   ready = true;
   playing = false;
   showCard(false);
@@ -227,13 +235,14 @@ async function rebuild(start: boolean) {
   template = templateFor(QUALITY.spacing);
   places = placements(state.scene, state.offset);
   const lead = state.scene === 'row' ? 8.6 : state.scene === 'cross' ? 6.4 : 7.4;
-  const cfg: SceneConfig = { cars: places, tank: { x: -lead, z: 0, yaw: 0 }, spacing: QUALITY.spacing };
+  const cfg: SceneConfig = { cars: places, tank: { x: -lead, z: 0, yaw: 0 }, spacing: QUALITY.spacing, tracks: state.tracks };
   const first = await sim.init(cfg);
   if (id !== building) return;
   moveTo('range');
   clearCars();
   cars = places.map((_, i) => new CarView(template, PAINTS[(state.paint + i) % PAINTS.length][1]));
   for (const c of cars) stage.scene.add(c.group);
+  post.adopt(stage.scene);
   fx.reset();
   for (let i = 0; i < 3; i++) {
     const p = places[i];
@@ -440,6 +449,16 @@ segment('plan', (v) => {
   void rebuild(false);
 });
 segment('slow', (v) => (state.slow = Number(v)));
+/** 两个场景里都能选履带，选了就从头来 */
+const trackButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-tracks] button')];
+for (const b of trackButtons)
+  b.onclick = () => {
+    const v = b.dataset.v as TrackKind;
+    if (v === state.tracks) return;
+    state.tracks = v;
+    for (const o of trackButtons) o.setAttribute('aria-pressed', String(o.dataset.v === v));
+    void rebuild(false);
+  };
 $<HTMLInputElement>('limit').oninput = (e) => {
   state.limit = Number((e.target as HTMLInputElement).value);
   text('limit-out', state.limit + ' km/h');
@@ -488,10 +507,13 @@ document.querySelectorAll<HTMLButtonElement>('#pad button').forEach((b) => {
   b.oncontextmenu = (e) => e.preventDefault();
 });
 
+const governor = new Governor();
 function resize() {
   const w = innerWidth,
     h = innerHeight;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY.dpr) * governor.scale);
   renderer.setSize(w, h, false);
+  post.setSize(canvas.width, canvas.height);
   camera.aspect = w / h;
   if (!inYard()) {
     camera.fov = w < h ? 50 : 36;
@@ -509,14 +531,16 @@ window.addEventListener('resize', () => {
 });
 
 function render(dt: number) {
+  renderer.info.reset();
   fx.update(dt, renderer.domElement.height);
   if (inYard()) {
     if (!ready) return; // 院子还没搭好，幕布盖着
+    post.suspend(true);
     night!.mirror(renderer, cars[0]);
-    return void renderer.render(night!.yard.scene, camera);
+    return post.render(night!.yard.scene, camera, night!.yard.look, dt, night!.yard.beams);
   }
   stage.follow(anchor.x * 0.4 + tankPos.x * 0.6, anchor.z);
-  renderer.render(stage.scene, camera);
+  post.render(stage.scene, camera, stage.look, dt);
 }
 
 // ---- 夜院 -------------------------------------------------------------
@@ -650,6 +674,7 @@ function rangeSound(f: Frame): SoundFrame {
     fwd: new THREE.Vector3(1, 0, 0).applyQuaternion(q),
     side: new THREE.Vector3(0, 0, 1).applyQuaternion(q),
     belts: [a[9], a[10]],
+    tracks: tank.tracks,
     load: s.engineLoad,
     rev: Math.min(1, groundSpeed * 0.1 + s.engineLoad * 0.6),
     power: s.power * state.slow,
@@ -669,7 +694,8 @@ function rangeSound(f: Frame): SoundFrame {
 let last = performance.now();
 function frame(now: number) {
   requestAnimationFrame(frame);
-  const real = Math.min(0.1, (now - last) / 1000);
+  const gap = now - last,
+    real = Math.min(0.1, gap / 1000);
   last = now;
   const yard = inYard();
   const slow = yard ? 1 : state.slow;
@@ -692,7 +718,10 @@ function frame(now: number) {
     updateUI(now);
   }
   // 黑屏快进的时候不画，省下来的时间全给仿真
-  if (!(yard && night!.hurry && night!.veil > 0.99)) render(ready ? dt : 0);
+  if (yard && night!.hurry && night!.veil > 0.99) return governor.settle();
+  if (!ready) governor.settle();
+  else if (governor.push(gap)) resize();
+  render(ready ? dt : 0);
 }
 
 resize();

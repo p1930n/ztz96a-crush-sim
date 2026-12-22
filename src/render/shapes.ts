@@ -73,6 +73,9 @@ export function box(sx: number, sy: number, sz: number, c = 0.012): THREE.Buffer
   return g;
 }
 
+/** 不倒角的方块（12 个三角形）：数量多、又小得看不出棱边的地方用 */
+export const brick = (sx: number, sy: number, sz: number) => plain(new THREE.BoxGeometry(sx, sy, sz));
+
 export const at = (g: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) => {
   const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ')).setPosition(x, y, z);
   return g.applyMatrix4(m);

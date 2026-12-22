@@ -14,6 +14,7 @@ import { NODE_STRIDE, TANK_FLOATS, type Frame } from './sim/protocol';
 import { buildWall } from './sim/rubble';
 import { SoftBuilder } from './sim/softbody';
 import type { DriveInput } from './sim/tank';
+import type { TrackKind } from './spec';
 import { Story, YARD, yardConfig, type Beat } from './story';
 
 /** auto：先在车里，车厢没了就切到车外；near：自己绕着看 */
@@ -69,6 +70,7 @@ export class Night {
   /** 挡泥板被齿咬住时履带走到了哪儿 */
   private caught: number | null = null;
   private belts: [number, number] = [0, 0];
+  private tracks: TrackKind = 'steel';
   private recoil = 0;
   private pinned = false;
   private lastH = 1.4;
@@ -133,6 +135,7 @@ export class Night {
   /** 每收到一帧仿真结果调用一次 */
   apply(f: Frame, a: Float32Array, tank: TankView, fx: Effects) {
     this.belts = [a[9], a[10]];
+    this.tracks = tank.tracks;
     // 挡泥板先被车头压弯，贴上履带就被齿咬住往下扯（这块薄件不参与受力，只跟着车头位置和履带行程动）
     const bend = clamp((this.tankPos.x + 5.62) / 0.4, 0, 1) * 0.42;
     if (this.touched && bend >= 0.42) this.caught ??= a[8];
@@ -376,6 +379,7 @@ export class Night {
       fwd: this.tankFwd,
       side: this.tankSide,
       belts: this.belts,
+      tracks: this.tracks,
       load: Math.max(f.engineLoad, roar ? 0.8 : 0),
       rev: roar ? 0.95 : work,
       power: f.power * slow,

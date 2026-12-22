@@ -5,6 +5,7 @@ import { carField, carNormal, onSurface, OVERLAYS, type V3 } from '../geometry/c
 import { pointAt, triangulate, type P2 } from '../geometry/mesh2d';
 import { buildCar, type CarBuild, type PanelBuild, type Tri } from '../sim/car';
 import { SoftBuilder } from '../sim/softbody';
+import { applySkin, grainSkin, LAMP_FRONT, LAMP_REAR, paintSkin, plateSkin, tyreSkin } from './carSkin';
 import { accumulateNormals, BoundMesh, deformable, nodeTexture, Rest, type NodeTextures } from './deform';
 
 type Slot = 'paint' | 'glass' | 'windshield' | 'black' | 'chrome' | 'lamp' | 'tail' | 'plate' | 'amber' | 'tyre' | 'rim' | 'hub' | 'inner' | 'fabric' | 'metal' | 'liner' | 'mirror';
@@ -295,47 +296,6 @@ export function carTemplate(spacing: number, sub: number): CarTemplate {
   };
 }
 
-const DAMAGE_COLOR = /* glsl */ `
-#include <color_fragment>
-float dmg = clamp(vDamage, 0.0, 1.0);
-float grain = fbm(vRest * 21.0);
-float fine = vnoise(vRest * vec3(160.0, 90.0, 160.0));
-// 刮痕与掉漆：越皱越多，先露底漆，再露钢板
-float wear = smoothstep(0.12, 0.95, dmg);
-float chip = smoothstep(0.0, 0.05, wear * 0.62 + grain * 0.55 + fine * 0.06 - 0.66);
-float bare = smoothstep(0.0, 0.05, wear * 0.60 + grain * 0.55 + fine * 0.10 - 0.80);
-diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.45 + vec3(0.07), chip * 0.8);
-diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.33, 0.32, 0.31), bare);
-float mud = smoothstep(0.50, 1.05, vDirt * 0.95 + fbm(vRest * 9.0) * 0.6) * smoothstep(0.0, 0.15, vDirt);
-diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.165, 0.125), mud * 0.62);
-if (!gl_FrontFacing) { diffuseColor.rgb = vec3(0.055, 0.058, 0.062); chip = 1.0; bare = 0.0; }
-`;
-const DAMAGE_ROUGH = /* glsl */ `
-#include <roughnessmap_fragment>
-roughnessFactor = mix(roughnessFactor, 0.62, max(chip * 0.8, mud));
-roughnessFactor = mix(roughnessFactor, 0.5, bare * (1.0 - mud));
-`;
-const DAMAGE_METAL = /* glsl */ `
-#include <metalnessmap_fragment>
-metalnessFactor = mix(metalnessFactor, 0.7, bare * (1.0 - mud));
-metalnessFactor *= 1.0 - mud * 0.8;
-if (!gl_FrontFacing) metalnessFactor = 0.0;
-`;
-/** 细小皱痕用法线扰动表现。 */
-const DAMAGE_NORMAL = /* glsl */ `
-#include <normal_fragment_maps>
-{
-  float k = smoothstep(0.03, 0.7, vDamage);
-  if (k > 0.01) {
-    float e = 0.006;
-    vec3 q = vRest * 1.0;
-    float a0 = vnoise(q * 9.0);
-    vec3 dN = vec3(vnoise((q + vec3(e,0,0)) * 9.0) - a0, vnoise((q + vec3(0,e,0)) * 9.0) - a0, vnoise((q + vec3(0,0,e)) * 9.0) - a0) / e;
-    normal = normalize(normal + (viewMatrix * vec4(dN, 0.0)).xyz * 0.032 * k);
-  }
-}
-`;
-
 export class CarView {
   readonly group = new THREE.Group();
   readonly tex: NodeTextures;
@@ -346,7 +306,7 @@ export class CarView {
   /** 后视镜里的画面；没有就只是一块暗玻璃 */
   readonly behind = { value: null as THREE.Texture | null };
   /** 灯的亮度：左大灯、右大灯、双闪、尾灯 */
-  readonly glow = { value: new THREE.Vector4() };
+  readonly glow = { value: new THREE.Vector4(0, 0, 0, 0) };
 
   constructor(
     readonly tpl: CarTemplate,
@@ -357,30 +317,19 @@ export class CarView {
     const t = this.tex;
     const std = (key: string, p: THREE.MeshPhysicalMaterialParameters, patch?: (s: THREE.WebGLProgramParametersWithUniforms) => void) =>
       deformable(new THREE.MeshPhysicalMaterial(p), t, key, patch);
-    const damaged = (s: THREE.WebGLProgramParametersWithUniforms) => {
-      s.fragmentShader = s.fragmentShader
-        .replace('#include <color_fragment>', DAMAGE_COLOR)
-        .replace('#include <roughnessmap_fragment>', DAMAGE_ROUGH)
-        .replace('#include <metalnessmap_fragment>', DAMAGE_METAL)
-        .replace('#include <normal_fragment_maps>', DAMAGE_NORMAL)
-        .replace('#include <clearcoat_normal_fragment_maps>', '#include <clearcoat_normal_fragment_maps>\nclearcoatNormal = normalize(mix(clearcoatNormal, normal, clamp(vDamage * 2.0, 0.0, 1.0)));')
-        .replace(
-          '#include <lights_physical_fragment>',
-          '#include <lights_physical_fragment>\nmaterial.clearcoat *= (1.0 - max(chip, mud)) * (gl_FrontFacing ? 1.0 : 0.0);',
-        );
-    };
     const lit = (front: boolean) => (s: THREE.WebGLProgramParametersWithUniforms) => {
       s.uniforms.uGlow = this.glow;
       s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uGlow;').replace(
         '#include <emissivemap_fragment>',
         front
-          ? `{ float outer = step(0.588, abs(vRest.z)); float h = vRest.z < 0.0 ? uGlow.x : uGlow.y;
-  totalEmissiveRadiance += mix(vec3(1.0, 0.86, 0.62) * h * step(0.5, vRest.y) * 7.0, vec3(1.0, 0.34, 0.02) * uGlow.z * 4.0, outer); }`
-          : `{ float outer = step(0.56, abs(vRest.z)); totalEmissiveRadiance += mix(vec3(1.0, 0.03, 0.02) * uGlow.w * 1.6, vec3(1.0, 0.30, 0.02) * uGlow.z * 3.0, outer); }`,
+          ? `{ float h = vRest.z < 0.0 ? uGlow.x : uGlow.y;
+  totalEmissiveRadiance += vec3(1.0, 0.84, 0.58) * h * (1.0 - fog) * (lens * 26.0 + bowl * 9.0 * smoothstep(1.0, 0.1, d1) + 0.25) + vec3(1.0, 0.34, 0.02) * uGlow.z * amber * (3.0 + 5.0 * fin); }`
+          : `{ float outer = step(0.655, ls); totalEmissiveRadiance += (0.15 + 0.85 * lens * (0.5 + gem)) * mix(vec3(1.0, 0.03, 0.02) * uGlow.w * 3.0, vec3(1.0, 0.24, 0.02) * uGlow.z * 6.0, outer) * (1.0 - white) * (1.0 - refl); }`,
       );
+      applySkin(s, front ? LAMP_FRONT : LAMP_REAR);
     };
     const mats: Record<Slot, THREE.Material> = {
-      paint: std('paint', { color, metalness: 0.45, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.05, side: THREE.DoubleSide }, damaged),
+      paint: std('paint', { color, metalness: 0.55, roughness: 0.36, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide }, paintSkin),
       glass: std('glass', { color: 0x0c1412, metalness: 0, roughness: 0.04, transparent: true, opacity: 0.5, side: THREE.DoubleSide, envMapIntensity: 1.25, depthWrite: false }),
       windshield: std(
         'windshield',
@@ -413,24 +362,24 @@ if (uCrack > 0.0) {
             .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.55, web);');
         },
       ),
-      black: std('plain', { color: 0x0b0c0d, roughness: 0.55, side: THREE.DoubleSide }),
+      black: std('trim', { color: 0x0b0c0d, roughness: 0.55, side: THREE.DoubleSide }, grainSkin(5, 0.25, 0.1)),
       chrome: std('plain', { color: 0xc9ced2, metalness: 1, roughness: 0.16, side: THREE.DoubleSide }),
-      lamp: std('lamp', { color: 0xa8b2b8, metalness: 0.75, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.02, side: THREE.DoubleSide }, lit(true)),
-      tail: std('tail', { color: 0x7a0a0c, metalness: 0.1, roughness: 0.16, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, emissive: 0x2a0203 }, lit(false)),
+      lamp: std('lamp', { color: 0xffffff, clearcoat: 1, clearcoatRoughness: 0.02, side: THREE.DoubleSide }, lit(true)),
+      tail: std('tail', { color: 0xffffff, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, emissive: 0x070001 }, lit(false)),
       amber: std('plain', { color: 0xc46a10, roughness: 0.25, side: THREE.DoubleSide }),
-      plate: std('plain', { color: 0x1c4fa0, roughness: 0.5, side: THREE.DoubleSide }),
-      tyre: std('plain', { color: 0x141414, roughness: 0.92, side: THREE.DoubleSide }),
-      rim: std('plain', { color: 0xa9adb1, metalness: 0.85, roughness: 0.32, side: THREE.DoubleSide }),
+      plate: std('plate', { color: 0xffffff, roughness: 0.42, side: THREE.DoubleSide }, plateSkin),
+      tyre: std('tyre', { color: 0x141414, roughness: 0.88, side: THREE.DoubleSide }, tyreSkin),
+      rim: std('rim', { color: 0xa9adb1, metalness: 0.9, roughness: 0.28, side: THREE.DoubleSide }, grainSkin(3, 0.06, 0.4)),
       hub: std('plain', { color: 0x2c2d2e, metalness: 0.6, roughness: 0.6, side: THREE.DoubleSide }),
-      inner: std('plain', { color: 0x1b1d1f, roughness: 0.85, metalness: 0.2, side: THREE.DoubleSide }),
+      inner: std('trim', { color: 0x1b1d1f, roughness: 0.85, metalness: 0.2, side: THREE.DoubleSide }, grainSkin(5, 0.25, 0.1)),
       mirror: std('mirror', { color: 0x08090a, roughness: 0.2 }, (s) => {
         s.uniforms.tBehind = this.behind;
         s.fragmentShader = s.fragmentShader
           .replace('#include <common>', '#include <common>\nuniform sampler2D tBehind;')
           .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += texture2D(tBehind, vec2(1.0 - (vRest.z + 0.1175) / 0.235, (vRest.y - 1.27) / 0.06)).rgb * 0.22;');
       }),
-      liner: std('plain', { color: 0x17181a, roughness: 0.8, side: THREE.DoubleSide }),
-      fabric: std('plain', { color: 0x2b2d31, roughness: 0.95, side: THREE.DoubleSide }),
+      liner: std('leather', { color: 0x17181a, roughness: 0.68, side: THREE.DoubleSide }, grainSkin(9, 0.55, 0.05)),
+      fabric: std('leather', { color: 0x2b2d31, roughness: 0.92, side: THREE.DoubleSide }, grainSkin(9, 0.55, 0.05)),
       metal: std('metal', { color: 0x5d6165, metalness: 0.7, roughness: 0.55, side: THREE.DoubleSide }, (s) => {
         // 发动机、变速箱：铸铁件的油泥、散热筋和螺栓，不然就是个光板方块
         s.fragmentShader = s.fragmentShader.replace(

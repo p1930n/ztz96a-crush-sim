@@ -4,6 +4,7 @@
  * 再由仿真数据决定什么时候、在哪里、用多大力气触发。每个声源按位置做左右、远近和隔音。
  */
 import type { Vector3 } from 'three';
+import { TRACKS, type TrackKind } from './spec';
 
 export interface Ears {
   pos: Vector3;
@@ -18,6 +19,7 @@ export interface SoundFrame {
   fwd: Vector3;
   side: Vector3;
   belts: [number, number];
+  tracks: TrackKind;
   load: number;
   /** 发动机转速 0 怠速 .. 1 最高 */
   rev: number;
@@ -40,7 +42,6 @@ export interface SoundFrame {
 }
 
 type Bank = AudioBuffer[];
-const PITCH = 0.138;
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
 /** 一个声源：低通（距离与隔音）→ 左右 → 总线 */
@@ -85,7 +86,7 @@ export class Sound {
   private c!: BaseAudioContext;
   private master!: GainNode;
   private src!: Record<'engine' | 'left' | 'right' | 'car' | 'bite' | 'horn' | 'wall', Source>;
-  private bank!: Record<'link' | 'squeak' | 'groan' | 'crumple' | 'boom' | 'glass' | 'grit' | 'brick' | 'tick' | 'tyre' | 'rip' | 'claw', Bank>;
+  private bank!: Record<'link' | 'pad' | 'scuff' | 'squeak' | 'groan' | 'crumple' | 'boom' | 'glass' | 'grit' | 'brick' | 'tick' | 'tyre' | 'rip' | 'claw', Bank>;
   private engine!: { beat: AudioBufferSourceNode; knock: AudioBufferSourceNode; low: BiquadFilterNode; body: GainNode; clack: GainNode; whine: OscillatorNode; air: GainNode };
   private tone!: { osc: OscillatorNode[]; gain: GainNode; drive: BiquadFilterNode };
   private rumble!: GainNode;
@@ -205,6 +206,14 @@ export class Sound {
           this.ring(d, sr, rnd(0.018, 0.04), [[rnd(2100, 2700), 0.25, 0.022], [rnd(3500, 4200), 0.15, 0.02]], 0.8);
         }, 0.9),
       ),
+      // 挂胶的板落地：胶块闷闷一下，只剩连接器轻轻一碰
+      pad: many(7, () =>
+        this.make(0.2, (d, sr) => {
+          this.ring(d, sr, 0, [[rnd(68, 98), 1.2, 0.022], [rnd(150, 210), 0.5, 0.012], [rnd(380, 520), 0.16, 0.008]], 1);
+          this.hiss(d, sr, 0, 0.012, 0.22, 0.12);
+          this.ring(d, sr, rnd(0.006, 0.03), [[rnd(1200, 1700), 0.05, 0.012], [rnd(2300, 3100), 0.03, 0.01]], 0.8);
+        }, 0.8),
+      ),
       // 干涩的销子吱一声
       squeak: many(8, () =>
         this.make(rnd(0.22, 0.6), (d, sr) => {
@@ -305,6 +314,23 @@ export class Sound {
             d[i] += (0.34 * saw + 0.9 * y) * chatter * Math.min(1, u * 9) * (1 - u) ** 0.8 * (T > 0 ? 0.8 : 0);
           }
         }, 0.85),
+      ),
+      // 胶块在铁皮上打滑：发闷的搓擦，带一点橡胶的吱扭
+      scuff: many(7, () =>
+        this.make(rnd(0.16, 0.3), (d, sr) => {
+          const f = rnd(210, 360);
+          let ph = 0,
+            y = 0,
+            z = 0;
+          this.ring(d, sr, 0, [[rnd(80, 120), 1.0, 0.03], [rnd(210, 320), 0.4, 0.016]], 1);
+          for (let i = 0; i < d.length; i++) {
+            const u = i / d.length;
+            ph += (2 * Math.PI * f * (1 + 0.18 * Math.sin(u * 5) + rnd(-0.03, 0.03))) / sr;
+            y += (rnd(-1, 1) - y) * 0.2;
+            z += (y - z) * 0.3;
+            d[i] += (1.5 * z + 0.16 * Math.sin(ph) + 0.08 * Math.sin(2 * ph)) * Math.min(1, u * 7) * (1 - u);
+          }
+        }, 0.7),
       ),
       brick: many(6, () =>
         this.make(rnd(0.3, 0.7), (d, sr) => {
@@ -451,21 +477,23 @@ export class Sound {
     engine.air.gain.setTargetAtTime(0.002 + 0.012 * this.revs * f.load, t, 0.2);
 
     // 履带：走过一块板的距离就响一下
+    const rubber = f.tracks === 'rubber';
+    const { pitch: step } = TRACKS[f.tracks];
     f.belts.forEach((v, i) => {
       const s = i ? src.right : src.left;
       const u = Math.abs(v) * f.slow;
-      this.way[i] += (u * dt) / PITCH;
+      this.way[i] += (u * dt) / step;
       let n = 0;
       while (this.way[i] > 1) {
         this.way[i] -= 1;
         if (n++ > 3) continue;
         // 慢的时候每一块都听得清，快了连成一片，单个要轻一点
-        this.hit(bank.link, s, rnd(0.5, 1.05) / (1 + 0.22 * Math.abs(v)), rnd(0.92, 1.08) * pitch, rnd(0, 0.012));
+        this.hit(rubber ? bank.pad : bank.link, s, rnd(0.5, 1.05) / (1 + 0.22 * Math.abs(v)), rnd(0.92, 1.08) * pitch, rnd(0, 0.012));
       }
     });
     const [a, b] = f.belts;
     const twist = Math.abs(a - b) * 0.5;
-    this.debt.squeak += dt * f.slow * (Math.min(3, Math.abs(a) + Math.abs(b)) * 0.8 + twist * 5.5);
+    this.debt.squeak += dt * f.slow * (Math.min(3, Math.abs(a) + Math.abs(b)) * 0.8 + twist * 5.5) * (rubber ? 0.3 : 1);
     while (this.debt.squeak > 1) {
       this.debt.squeak -= rnd(0.7, 1.5);
       this.hit(bank.squeak, Math.random() < 0.5 ? src.left : src.right, rnd(0.03, 0.12) * (1 + 1.6 * Math.min(1, twist)), rnd(0.75, 1.25) * pitch);
@@ -492,10 +520,10 @@ export class Sound {
     // 履带齿刨车身：打滑时每过一块板就刨一下，撕开的地方再加一声裂响
     src.bite.place(ears, f.bite.x, f.bite.y, f.bite.z);
     if (f.scrape > 0.02) {
-      this.debt.claw += (dt * f.slow * Math.max(Math.abs(a), Math.abs(b))) / PITCH;
+      this.debt.claw += (dt * f.slow * Math.max(Math.abs(a), Math.abs(b))) / step;
       while (this.debt.claw > 1) {
         this.debt.claw -= 1;
-        this.hit(bank.claw, src.bite, rnd(0.6, 1.1) * (0.35 + 0.95 * f.scrape), rnd(0.8, 1.2) * pitch, rnd(0, 0.012));
+        this.hit(rubber ? bank.scuff : bank.claw, src.bite, rnd(0.6, 1.1) * (0.35 + 0.95 * f.scrape), rnd(0.8, 1.2) * pitch, rnd(0, 0.012));
       }
     }
     for (let i = 0; i < Math.min(2, f.rips); i++) this.hit(bank.rip, src.bite, rnd(0.45, 0.95), rnd(0.7, 1.2) * pitch, rnd(0, 0.025));
