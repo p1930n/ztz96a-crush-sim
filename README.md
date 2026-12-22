@@ -4,6 +4,8 @@
 
 ![横向碾压](docs/preview.jpg)
 
+**在线打开：<https://p1930n.github.io/ztz96a-crush-sim/>**
+
 两种碾压方式：
 
 - **直接压过**：开上去、压过去、停下，可以倒车再压。
