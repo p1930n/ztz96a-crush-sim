@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>96A 坦克压车</title>
+    <meta name="claude:search" content="96A 坦克压车：一个可以自己驾驶的 3D 物理仿真页面。坦克按 42.8 吨的重量、独立悬挂和履带摩擦运动，轿车按弹塑性结构被压扁，玻璃会碎、轮胎会爆。可换车辆摆放方式、车速、慢放倍率和视角。" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+
+    <header>
+      <h1>96A 坦克压车</h1>
+      <p id="phase" aria-live="polite">正在搭建车身结构…</p>
+    </header>
+
+    <nav id="tools" aria-label="视角与声音">
+      <button data-cam="side" aria-pressed="true">侧面</button>
+      <button data-cam="low" aria-pressed="false">低机位</button>
+      <button data-cam="chase" aria-pressed="false">跟车</button>
+      <button data-cam="top" aria-pressed="false">俯视</button>
+      <button id="sound" aria-pressed="false">声音 关</button>
+    </nav>
+
+    <section id="gauges" aria-label="实时数据">
+      <div class="speed"><b id="g-speed">0.0</b><span>km/h</span></div>
+      <dl>
+        <div><dt>左履带压力</dt><dd><i id="b-left"></i><span id="g-left">0.0 t</span></dd></div>
+        <div><dt>右履带压力</dt><dd><i id="b-right"></i><span id="g-right">0.0 t</span></dd></div>
+        <div><dt>车底压力</dt><dd><i id="b-hull"></i><span id="g-hull">0.0 t</span></dd></div>
+      </dl>
+      <dl class="nums">
+        <div><dt>俯仰</dt><dd id="g-pitch">0.0°</dd></div>
+        <div><dt>侧倾</dt><dd id="g-roll">0.0°</dd></div>
+        <div><dt>车高</dt><dd id="g-height">1.46 m</dd></div>
+        <div><dt>吸收能量</dt><dd id="g-energy">0 kJ</dd></div>
+      </dl>
+    </section>
+
+    <section id="panel" aria-label="控制">
+      <div class="row main">
+        <button id="go" class="primary">开始碾压</button>
+        <button id="reset">重来</button>
+        <button id="more" aria-expanded="false" aria-controls="options">设置</button>
+      </div>
+      <div id="options">
+        <fieldset>
+          <legend>车辆摆放</legend>
+          <div class="seg" id="scene">
+            <button data-v="cross" aria-pressed="true">横向</button>
+            <button data-v="along" aria-pressed="false">纵向单侧</button>
+            <button data-v="oblique" aria-pressed="false">斜向</button>
+            <button data-v="row" aria-pressed="false">三车连排</button>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>播放速度</legend>
+          <div class="seg" id="slow">
+            <button data-v="1" aria-pressed="true">1×</button>
+            <button data-v="0.5" aria-pressed="false">½×</button>
+            <button data-v="0.25" aria-pressed="false">¼×</button>
+            <button data-v="0.1" aria-pressed="false">⅒×</button>
+          </div>
+        </fieldset>
+        <label for="limit">坦克车速 <output id="limit-out">10 km/h</output></label>
+        <input id="limit" type="range" min="3" max="40" step="1" value="10" />
+        <label for="offset">横向错位 <output id="offset-out">0.0 m</output></label>
+        <input id="offset" type="range" min="-1.6" max="1.6" step="0.1" value="0" />
+        <fieldset>
+          <legend>漆色</legend>
+          <div id="paint"></div>
+        </fieldset>
+        <p id="keys">键盘：WASD 或方向键驾驶，空格刹车，R 重来，1–4 切视角。拖动画面转视角。</p>
+      </div>
+    </section>
+
+    <div id="pad" aria-label="驾驶">
+      <button data-k="KeyW" aria-label="前进">▲</button>
+      <button data-k="KeyA" aria-label="左转">◀</button>
+      <button data-k="KeyS" aria-label="后退">▼</button>
+      <button data-k="KeyD" aria-label="右转">▶</button>
+    </div>
+
+    <p id="fatal" hidden></p>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
